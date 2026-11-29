@@ -17,4 +17,7 @@ ENV SEED_DATABASE_ON_START=true
 
 EXPOSE 8800
 
-CMD ["npm", "start"]
+# Run node directly so it receives SIGTERM and shuts down cleanly. Under
+# `npm start`, npm reports the stop signal as a failure (exit code 143),
+# which the host records as a crash on every redeploy.
+CMD ["node", "index.js"]
