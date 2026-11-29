@@ -18,7 +18,7 @@ For sellers, that meant supporting the progression from draft to preview, public
 
 For buyers, that meant connecting discovery, favorites, a buyer-owned cart, availability checks, checkout, and history. Rentals extend that journey with date selection and a dashboard shared across buyer and seller perspectives.
 
-The original collaborative project provided the marketplace foundation. The current version independently extends it with production-oriented authentication, ownership boundaries, deployment configuration, and complete listing, checkout, and rental lifecycles.
+The current version pairs that product focus with production-oriented authentication, ownership boundaries, deployment configuration, and complete listing, checkout, and rental lifecycles.
 
 ## Marketplace workflow
 

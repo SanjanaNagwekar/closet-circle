@@ -57,17 +57,16 @@ Closet Circle follows a client-server architecture:
 - Uploaded listing images are stored alongside the database on the backend's persistent volume.
 - **Auth0** provides user authentication.
 
-## My Contributions
+## Engineering Highlights
 
-Closet Circle originated as a collaborative team project and has since evolved into an independently maintained and expanded marketplace application.
+Closet Circle is designed, built, and maintained by [Sanjana Nagwekar](https://github.com/SanjanaNagwekar). Highlights of the work include:
 
-My contributions included:
-
-- Developing features across buyer and seller marketplace workflows, including order history and seller transaction history.
-- Contributing to user profile, marketplace, and transaction-related functionality across the full-stack application.
-- Integrating frontend features with backend REST APIs and SQLite-backed application data.
-- Debugging and refining application behavior, user flows, and overall product experience.
-- Independently extending the original application with production-oriented deployment, authentication and authorization, listing lifecycle management, image uploads, buyer-owned checkout, and date-based rental workflows.
+- **End-to-end marketplace workflows:** buyer and seller journeys spanning discovery, favorites, carts, checkout, order history, and seller transaction history.
+- **Security at the API boundary:** Auth0 authentication with token issuer, audience, and signature validation, server-side ownership checks, and a same-origin proxy that keeps access tokens out of browser code.
+- **Listing lifecycle management:** drafts, previews, publishing, editing, archiving, and deletion, with validated multi-image uploads.
+- **Transaction integrity:** atomic checkout that revalidates price and availability, order price snapshots, and date-based rentals with seller approval and conflict prevention.
+- **Production deployment:** a Vercel-hosted Next.js frontend, a containerized Express API on Railway, and persistent SQLite and upload storage with versioned migrations.
+- **Automated verification:** backend test coverage for authentication, authorization, listings, carts, checkout, and rentals, plus continuous integration on every push and pull request.
 
 ## Database Design
 
@@ -262,10 +261,14 @@ Current product and engineering documentation is available in the [`documentatio
 - [Current architecture](documentation/architecture.md)
 - [Current features and workflows](documentation/features.md)
 - [Usability study guide](documentation/usability-study-guide.md)
-- [Historical project artifacts](documentation/archive/README.md)
+- [Early design documents](documentation/archive/): initial block architecture, layer diagram, class diagram, use-case sequence diagrams, and feature notes
 
 Database schema files and the ER diagram are available in [`server/databases`](server/databases/).
 
-## Project Evolution
+## Contributing
 
-The application began as a collaborative team project. The current version is independently maintained and extends that foundation with redesigned marketplace workflows, stronger security boundaries, persistent uploads, deployment support, automated verification, and complete buyer, seller, and rental lifecycles.
+Closet Circle is an independently owned and maintained project and is not accepting outside contributions at this time.
+
+## Maintainer
+
+[Sanjana Nagwekar](https://github.com/SanjanaNagwekar)
