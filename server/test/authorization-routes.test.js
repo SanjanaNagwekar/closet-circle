@@ -232,6 +232,7 @@ test('cart reads use the authenticated user', async () => {
     const bobCart = await bobResponse.json();
     assert.equal(bobCart.cart.length, 1);
     assert.equal(bobCart.cart[0].post_id, 1);
+    assert.equal(JSON.stringify(bobCart).includes('@'), false);
 });
 
 test('cart mutations resolve the transaction from the authenticated user', async () => {
@@ -285,12 +286,59 @@ test('favorites use the authenticated user instead of request-provided identity'
     const bobWishlist = await bobResponse.json();
     assert.equal(aliceWishlist.wishlist.some((item) => item.post_id === favoritePostId), true);
     assert.equal(bobWishlist.wishlist.some((item) => item.post_id === favoritePostId), false);
+    assert.equal(JSON.stringify(aliceWishlist).includes('@'), false);
+    const favorite = aliceWishlist.wishlist.find((item) => item.post_id === favoritePostId);
+    assert.match(favorite.lister.username, /^[0-9a-f]{16}$/);
+    assert.equal(favorite.username, favorite.lister.username);
 
     const removeResponse = await request('/api/profile/wishlist', 'alice@example.com', {
         method: 'DELETE',
         body: JSON.stringify({ post_id: favoritePostId }),
     });
     assert.equal(removeResponse.status, 204);
+});
+
+test('following uses public IDs and never returns email addresses', async () => {
+    const bob = await get(`SELECT public_id FROM User WHERE email = 'bob@example.com'`);
+    const alice = await get(`SELECT public_id FROM User WHERE email = 'alice@example.com'`);
+
+    const followByEmail = await request('/api/profile/add-friend', 'alice@example.com', {
+        method: 'POST',
+        body: JSON.stringify({ user: 'bob@example.com' }),
+    });
+    assert.equal(followByEmail.status, 404);
+
+    const followSelf = await request('/api/profile/add-friend', 'alice@example.com', {
+        method: 'POST',
+        body: JSON.stringify({ user: alice.public_id }),
+    });
+    assert.equal(followSelf.status, 400);
+
+    const follow = await request('/api/profile/add-friend', 'alice@example.com', {
+        method: 'POST',
+        body: JSON.stringify({ user: bob.public_id }),
+    });
+    assert.equal(follow.status, 200);
+
+    const friends = await (await request('/api/profile/friends', 'alice@example.com')).json();
+    assert.deepEqual(friends.friends, [
+        { public_id: bob.public_id, first_name: 'Bob', last_name: 'Buyer' },
+    ]);
+
+    const followers = await (await fetch(
+        `${baseUrl}/api/profile/followers?user=${bob.public_id}`,
+    )).json();
+    assert.deepEqual(followers.followers, [
+        { public_id: alice.public_id, first_name: 'Alice', last_name: 'Buyer' },
+    ]);
+
+    const unfollow = await request('/api/profile/remove-friend', 'alice@example.com', {
+        method: 'DELETE',
+        body: JSON.stringify({ user: bob.public_id }),
+    });
+    assert.equal(unfollow.status, 200);
+    const afterUnfollow = await (await request('/api/profile/friends', 'alice@example.com')).json();
+    assert.deepEqual(afterUnfollow.friends, []);
 });
 
 test('seller history cannot be read without authentication', async () => {

@@ -1,178 +1,93 @@
 var express = require("express");
+const { all, run } = require('../database');
+const {
+    AVAILABLE_LISTING,
+    attachImagesAndCategories,
+    findUserByPublicId,
+    listPublicPosts,
+    toLister,
+    toPublicPerson,
+} = require('../public-data');
+
+function asyncRoute(handler) {
+    return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+function httpError(statusCode, message) {
+    const error = new Error(message);
+    error.statusCode = statusCode;
+    return error;
+}
+
+async function requireUserByPublicId(db, publicId) {
+    const user = await findUserByPublicId(db, publicId);
+    if (!user) throw httpError(404, 'User not found');
+    return user;
+}
 
 module.exports = (db, { requireUser }) => {
     var router = express.Router();
-    // GETS posts for a specific user
-    router.get("/posts", (req, res) => {
-        const { ownerID } = req.query;
-        const queryPosts = `
-            SELECT *
-            FROM Post
-            WHERE owner_id = ? AND listing_status = 'published'
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM Transaction_Listing SoldListing
-                  JOIN Transactions SoldTransaction USING (transaction_id)
-                  WHERE SoldListing.post_id = Post.post_id
-                    AND SoldListing.intent = 'purchase'
-                    AND SoldTransaction.status = 'purchased'
-              )`;
-        const queryImages = `SELECT image_url FROM Post_Image WHERE post_id = ?`;
-        const queryPostCategories = `SELECT category_id FROM Post_Category WHERE post_id = ?`;
 
-        db.all(queryPosts, [ownerID], (err, posts) => {
-            if (err) {
-                console.error(err.message);
-                res.status(500).json({ error: err.message });
-                return;
-            }
+    // GET published posts for a public profile
+    router.get("/posts", asyncRoute(async (req, res) => {
+        const owner = await requireUserByPublicId(db, req.query.user);
+        res.json({ posts: await listPublicPosts(db, { ownerPublicId: owner.public_id }) });
+    }));
 
-            // Fetch images for each post
-            const postsImagesCategories = posts.map((post) => {
-                return new Promise((resolve, reject) => {
-                    db.all(queryImages, [post.post_id], (err, images) => {
-                        if (err) {
-                            reject(err);
-                            return;
-                        }
-                        post.images = images.map((img) => img.image_url);
-                        //resolve(post);
-                        db.all(queryPostCategories, [post.post_id], (err, categories) => {
-                        if (err) {
-                            reject(err);
-                            return;
-                        }
-                        post.categories = categories.map((cat) => cat.category_id);
-                        resolve(post);
-                    });
-                    });
-                });
-            });
+    // GET the profiles the signed-in user follows
+    router.get("/friends", ...requireUser, asyncRoute(async (req, res) => {
+        const friends = await all(
+            db,
+            `SELECT U.public_id, U.first_name, U.last_name
+             FROM Friend F
+             JOIN User U ON U.email = F.friend_id
+             WHERE F.email = ?
+             ORDER BY U.first_name, U.last_name`,
+            [req.currentUser.email],
+        );
+        res.json({ friends: friends.map(toPublicPerson) });
+    }));
 
-            // After all images have been fetched for post
-            Promise.all(postsImagesCategories).then((results) => {
-                res.json({ posts: results });
-            }).catch((error) => {
-                console.error(error.message);
-                res.status(500).json({ error: error.message });
-            });
-        });
-    })
-
-
-    // GET friends list
-    router.get("/friends", ...requireUser, (req, res) => {
-        const email = req.currentUser.email;
-        const queryFriends = `SELECT friend_id FROM Friend WHERE email = ?`;
-        const queryFriendDetails = `SELECT first_name, last_name, email FROM User WHERE email = ?`;
-
-        db.all(queryFriends, [email], (err, rows) => {
-            if (err) {
-                console.error(err.message);
-                res.status(500).json({ error: err.messsage });
-                return;
-            }
-
-            if (!rows || rows.length === 0) {
-                res.json({ friends: [] });
-                return;
-            }
-
-            const friendDetailsPromises = rows.map((row) => {
-                return new Promise((resolve, reject) => {
-                    db.get(queryFriendDetails, [row.friend_id], (err, friend) => {
-                        if (err) {
-                            reject(err);
-                            return;
-                        }
-                        resolve(friend);
-                    });
-                });
-            });
-
-            Promise.all(friendDetailsPromises)
-                .then((friends) => {
-                    res.json({ friends });
-                })
-                .catch((error) => {
-                    console.error(error.message);
-                    res.status(500).json({ error: error.message });
-                });
-        })
-    })
-
-    // POST add friends 
-    router.post("/add-friend", ...requireUser, (req, res) => {
-        const email = req.currentUser.email;
-        const { friend_id } = req.body;
-        const queryInsertFriends = `INSERT INTO Friend (email, friend_id) VALUES (?, ?)`;
-
-        db.run(queryInsertFriends, [email, friend_id], function (err) {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
+    // POST follow a profile
+    router.post("/add-friend", ...requireUser, asyncRoute(async (req, res) => {
+        const friend = await requireUserByPublicId(db, req.body.user);
+        if (friend.email === req.currentUser.email) {
+            throw httpError(400, 'You cannot follow yourself');
         }
-        res.json({});
-    });
-    })
+        await run(
+            db,
+            `INSERT OR IGNORE INTO Friend (email, friend_id) VALUES (?, ?)`,
+            [req.currentUser.email, friend.email],
+        );
+        res.json({ success: true });
+    }));
 
-    // GET Followers list
-    router.get("/followers", (req, res) => {
-        const { email } = req.query;
-        const queryFriends = `SELECT email FROM Friend WHERE friend_id = ?`;
-        const queryFriendDetails = `SELECT first_name, last_name, email FROM User WHERE email = ?`;
+    // GET followers of a public profile
+    router.get("/followers", asyncRoute(async (req, res) => {
+        const profile = await requireUserByPublicId(db, req.query.user);
+        const followers = await all(
+            db,
+            `SELECT U.public_id, U.first_name, U.last_name
+             FROM Friend F
+             JOIN User U ON U.email = F.email
+             WHERE F.friend_id = ?
+             ORDER BY U.first_name, U.last_name`,
+            [profile.email],
+        );
+        res.json({ followers: followers.map(toPublicPerson) });
+    }));
 
-        db.all(queryFriends, [email], (err, rows) => {
-            if (err) {
-                console.error(err.message);
-                res.status(500).json({ error: err.messsage });
-                return;
-            }
+    // DELETE unfollow a profile
+    router.delete("/remove-friend", ...requireUser, asyncRoute(async (req, res) => {
+        const friend = await requireUserByPublicId(db, req.body.user);
+        await run(
+            db,
+            `DELETE FROM Friend WHERE email = ? AND friend_id = ?`,
+            [req.currentUser.email, friend.email],
+        );
+        res.json({ success: true, message: "Friend unfollowed" });
+    }));
 
-            if (!rows || rows.length === 0) {
-                res.json({ followers: [] });
-                return;
-            }
-            const friendDetailsPromises = rows.map((row) => {
-                return new Promise((resolve, reject) => {
-                    db.get(queryFriendDetails, [row.email], (err, follower) => {
-                        if (err) {
-                            reject(err);
-                            return;
-                        }
-                        resolve(follower);
-                    });
-                });
-            });
-
-            Promise.all(friendDetailsPromises)
-                .then((followers) => {
-                    res.json({ followers });
-                })
-                .catch((error) => {
-                    console.error(error.message);
-                    res.status(500).json({ error: error.message });
-                });
-        })
-    })
-
-    // DELETE friends
-    router.delete("/remove-friend", ...requireUser, (req, res) => {
-        const email = req.currentUser.email;
-        const { friend_id } = req.body;
-        const deleteQuery = `DELETE FROM Friend WHERE email = ? AND friend_id = ?`;
-
-        db.run(deleteQuery, [email, friend_id], function (err) {
-            if (err) {
-                console.error(err.message);
-                res.status(500).json({ error: "Failed to remove friend" });
-                return;
-            }
-
-            res.json({ success: true, message: "Friend unfollowed" });
-        })
-    })
-    
 
     // GET purchased transactions for a user
     router.get("/order-history/purchased", ...requireUser, (req, res) => {
@@ -340,64 +255,39 @@ module.exports = (db, { requireUser }) => {
 
 
         // GET wishlist/favorite items
-        router.get("/wishlist", ...requireUser, (req, res) => {
-            const email = req.currentUser.email;
-            const queryWishlist = `SELECT W.*, P.*, U.first_name, U.last_name
-                                   FROM Wishlist W, Post P, User U
-                                   WHERE W.post_id = P.post_id
-                                   AND P.owner_id = U.email
-                                   AND W.email = ?
-                                   AND P.listing_status = 'published'
-                                   AND NOT EXISTS (
-                                       SELECT 1
-                                       FROM Transaction_Listing SoldListing
-                                       JOIN Transactions SoldTransaction USING (transaction_id)
-                                       WHERE SoldListing.post_id = P.post_id
-                                         AND SoldListing.intent = 'purchase'
-                                         AND SoldTransaction.status = 'purchased'
-                                   );`;
-
-            const queryImages = `SELECT image_url FROM Post_Image WHERE post_id = ?`;
-            const queryPostCategories = `SELECT category_id FROM Post_Category WHERE post_id = ?`;
-                
-                db.all(queryWishlist, [email], (err, wishlistItems) => {
-                    if (err) {
-                        console.error(err.message);
-                        res.status(500).json({ error: err.message });
-                        return;
-                    }
-                
-                // Fetch images/categories for each wishlist item
-                const wishlistPromises = wishlistItems.map((item) => {
-                    return new Promise((resolve, reject) => {
-                        db.all(queryImages, [item.post_id], (err, images) => {
-                            if (err) {
-                                reject(err);
-                                return;
-                            }
-                            item.images = images.map((img) => img.image_url);
-                            
-                            // Categories for the post
-                            db.all(queryPostCategories, [item.post_id], (err, categories) => {
-                                if (err) {
-                                    reject(err);
-                                    return;
-                                }
-                                item.categories = categories.map((cat) => cat.category_id);
-                                resolve(item);
-                            });
-                        });
-                    });
-                });
-
-                Promise.all(wishlistPromises).then((results) => {
-                    res.json({ wishlist: results });
-                }).catch((error) => {
-                    console.error(error.message);
-                    res.status(500).json({ error: error.message });
-                });
+        router.get("/wishlist", ...requireUser, asyncRoute(async (req, res) => {
+            const rows = await all(
+                db,
+                `SELECT Post.*,
+                        Lister.public_id AS lister_public_id,
+                        Lister.first_name AS lister_first_name,
+                        Lister.last_name AS lister_last_name
+                 FROM Wishlist W
+                 JOIN Post ON Post.post_id = W.post_id
+                 LEFT JOIN User Lister ON Lister.email = Post.owner_id
+                 WHERE W.email = ?
+                   AND ${AVAILABLE_LISTING}
+                 ORDER BY Post.post_id`,
+                [req.currentUser.email],
+            );
+            const wishlist = rows.map(({
+                owner_id: _ownerId,
+                lister_public_id: listerPublicId,
+                lister_first_name: firstName,
+                lister_last_name: lastName,
+                ...post
+            }) => {
+                const lister = toLister(listerPublicId, firstName, lastName);
+                return {
+                    ...post,
+                    first_name: firstName,
+                    last_name: lastName,
+                    username: lister.username,
+                    lister,
+                };
             });
-        });
+            res.json({ wishlist: await attachImagesAndCategories(db, wishlist) });
+        }));
 
 
         // POST add to wishlist

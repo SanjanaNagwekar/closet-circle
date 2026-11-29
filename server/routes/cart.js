@@ -166,8 +166,9 @@ module.exports = (db, { requireUser }) => {
 
     router.get('/', ...requireUser, asyncRoute(async (req, res) => {
         const cart = await pendingCart(db, req.currentUser.email);
+        const items = await cartItems(db, cart?.transaction_id);
         res.json({
-            cart: await cartItems(db, cart?.transaction_id),
+            cart: items.map(({ owner_id: _ownerId, ...item }) => item),
         });
     }));
 

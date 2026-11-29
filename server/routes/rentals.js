@@ -59,6 +59,13 @@ function rentalQuery(ownerColumn) {
         ORDER BY Rental_Request.created_at DESC`;
 }
 
+// Each side of a rental sees the other by name only, never by email.
+function toPublicRental(rental) {
+    if (!rental) return rental;
+    const { renter_email: _renterEmail, seller_email: _sellerEmail, ...publicRental } = rental;
+    return publicRental;
+}
+
 module.exports = (db, { requireUser }) => {
     const router = express.Router();
 
@@ -68,7 +75,7 @@ module.exports = (db, { requireUser }) => {
             rentalQuery('renter_email'),
             [req.currentUser.email],
         );
-        res.json({ rentals: await withImages(db, rentals) });
+        res.json({ rentals: (await withImages(db, rentals)).map(toPublicRental) });
     }));
 
     router.get('/seller', ...requireUser, asyncRoute(async (req, res) => {
@@ -77,7 +84,7 @@ module.exports = (db, { requireUser }) => {
             rentalQuery('seller_email'),
             [req.currentUser.email],
         );
-        res.json({ rentals: await withImages(db, rentals) });
+        res.json({ rentals: (await withImages(db, rentals)).map(toPublicRental) });
     }));
 
     router.patch('/:rentalId/status', ...requireUser, asyncRoute(async (req, res) => {
@@ -167,7 +174,7 @@ module.exports = (db, { requireUser }) => {
             }
 
             await exec(db, 'COMMIT;');
-            res.json({ rental: await loadRental(db, rentalId) });
+            res.json({ rental: toPublicRental(await loadRental(db, rentalId)) });
         } catch (error) {
             await exec(db, 'ROLLBACK;');
             throw error;

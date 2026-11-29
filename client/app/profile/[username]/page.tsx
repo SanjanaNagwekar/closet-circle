@@ -79,20 +79,33 @@ export default function ProfilePageByUsername() {
     // 1) grab the URL segment
     const params        = useParams();
     const rawParam      = Array.isArray(params.username) ? params.username[0] : params.username || '';
-    const email = decodeURIComponent(rawParam);
+    const publicId = decodeURIComponent(rawParam);
+    const [viewerPublicId, setViewerPublicId] = useState<string | null>(null);
 
     /* get profile info from db */
     useEffect(() => {
-        // Get specific user information from db - O.C.
-        fetch(apiUrl(`/api/profile?email=${email}`))
-        .then(response => response.json())
+        fetch(apiUrl(`/api/users/${encodeURIComponent(publicId)}`))
+        .then(async (response) => {
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Could not load profile');
+            return data;
+        })
         .then(data => {
-                setFirstName(data.users[0].first_name);
-                setLastName(data.users[0].last_name);
-                setBio(data.users[0].bio);
+                setFirstName(data.user.first_name);
+                setLastName(data.user.last_name);
+                setBio(data.user.bio);
         })
         .catch(error => console.error('Error:', error));
-    }, [email]);
+    }, [publicId]);
+
+    /* the signed-in viewer's own public ID, used for the follow state */
+    useEffect(() => {
+        if (!user) return;
+        fetch(apiUrl('/api/users/me'))
+            .then((response) => response.ok ? response.json() : null)
+            .then((data) => setViewerPublicId(data?.user?.public_id ?? null))
+            .catch(console.error);
+    }, [user]);
 
     // 2) User info
     const userInfo = {
@@ -105,7 +118,7 @@ export default function ProfilePageByUsername() {
 
     /* fetch user’s closet */
         useEffect(() => {
-            fetch(apiUrl(`/api/profile/posts?ownerID=${email}`))
+            fetch(apiUrl(`/api/profile/posts?user=${encodeURIComponent(publicId)}`))
                 .then((r) => r.json())
                 .then((data) => {
                     const transformed: Product[] = data.posts.map((p: PublicProfilePost) => ({
@@ -127,23 +140,23 @@ export default function ProfilePageByUsername() {
                     setClosetItems(transformed.length ? [...transformed] : []);
                 })
                 .catch(console.error);
-        }, [email]);
+        }, [publicId]);
     
     /* Check if this logged in user is following this profile */
     /* get this profile's followers, check if logged in user is included, set Unfollow if so */
     useEffect(() => {
-        if(!user) return;
-        fetch(apiUrl(`/api/profile/followers?email=${email}`))
+        if(!user || !viewerPublicId) return;
+        fetch(apiUrl(`/api/profile/followers?user=${encodeURIComponent(publicId)}`))
             .then((r) => r.json())
             .then((data) => {
-                const profileFollowers = data.followers.map((f: { email: string }) => f.email);
-                if (profileFollowers.includes(user.email)) {
+                const profileFollowers = data.followers.map((f: { public_id: string }) => f.public_id);
+                if (profileFollowers.includes(viewerPublicId)) {
                     setToggled(false); // false means button shows 'Unfollow'
                 } else {
                     setToggled(true); // true means button shows 'Follow'
                 }
             })
-    }, [email, user]);
+    }, [publicId, user, viewerPublicId]);
 
   /* 
     Follow button saves friends to the database through POST
@@ -153,8 +166,7 @@ export default function ProfilePageByUsername() {
     e.preventDefault();
     if(!user) return;
 
-    // get data from this logged in user
-    const friendInfo = {email: user.email, friend_id: email};
+    const friendInfo = { user: publicId };
 
     if (followToggle == true) {
         // send data through POST

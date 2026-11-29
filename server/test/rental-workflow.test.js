@@ -235,6 +235,7 @@ test('buyer and seller rental views are scoped to the authenticated user', async
     assert.equal(buyerRentals[0].status, 'completed');
     assert.equal(sellerRentals.length >= 2, true);
     assert.equal(otherBuyerRentals.length, 1);
+    assert.equal(JSON.stringify([buyerRentals, sellerRentals]).includes('@'), false);
     assert.equal(otherBuyerRentals[0].status, 'cancelled');
 });
 

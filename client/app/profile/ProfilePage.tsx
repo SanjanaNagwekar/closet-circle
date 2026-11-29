@@ -57,7 +57,7 @@ interface ListingRecord {
 }
 
 interface Friend {
-    email       : string;
+    public_id   : string;
     first_name  : string;
     last_name   : string;
     profile_url : string | null;
@@ -534,6 +534,7 @@ const ProfilePage: React.FC = () => {
     const [firstName, setFirstName] = useState('');
     const [lastName,  setLastName ] = useState('');
     const [email,     setEmail    ] = useState('');
+    const [publicId,  setPublicId ] = useState('');
     const [bio,       setBio      ] = useState('');
 
     /* ui state */
@@ -594,19 +595,19 @@ const ProfilePage: React.FC = () => {
             const newUserCompleted = sessionStorage.getItem('newuser_complete');
             setEmail(user.email || ''); // email from Auth0
 
-            // Get specific user information from db - O.C.
-            fetch(apiUrl(`/api/profile?email=${user.email}`))
-            .then(response => response.json())
-            .then(data => {
-                // Redirect to continue account creation page (where new users are saved to db after completion) - O.C.
-                if (data.users.length <= 0 && !newUserCompleted) {
-                    router.push('/users/new');
-
-                } else { // otherwise stay on profile page with subsequent logins
-                    setFirstName(data.users[0].first_name);
-                    setLastName(data.users[0].last_name);
-                    setBio(data.users[0].bio);
+            fetch(apiUrl('/api/users/me'))
+            .then(async (response) => {
+                // 404 means the account has not been saved yet: finish account setup first
+                if (response.status === 404) {
+                    if (!newUserCompleted) router.push('/users/new');
+                    return;
                 }
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Could not load profile');
+                setFirstName(data.user.first_name);
+                setLastName(data.user.last_name);
+                setBio(data.user.bio);
+                setPublicId(data.user.public_id);
             })
             .catch(error => console.error('Error:', error));
          }
@@ -646,7 +647,7 @@ const ProfilePage: React.FC = () => {
     /* fetch user friend list */
     useEffect(() => {
         if(!user) return;
-        fetch(apiUrl(`/api/profile/friends?email=${user.email}`))
+        fetch(apiUrl('/api/profile/friends'))
             .then((r) => r.json())
             .then((data) => {
                 setFriends(data.friends);
@@ -655,13 +656,13 @@ const ProfilePage: React.FC = () => {
 
     /* fetch user followers list */
     useEffect(() => {
-        if(!user) return;
-        fetch(apiUrl(`/api/profile/followers?email=${user.email}`))
+        if(!publicId) return;
+        fetch(apiUrl(`/api/profile/followers?user=${encodeURIComponent(publicId)}`))
             .then((r) => r.json())
             .then((data) => {
                 setFollowers(data.followers);
             })
-    }, [user]);
+    }, [publicId]);
 
 
     /* filtered view */
@@ -1068,15 +1069,13 @@ const ProfilePage: React.FC = () => {
                                             {friend.first_name} {friend.last_name}
                                         </h3>
 
-                                        {/* Friend's email */}
-                                        <p className="text-sm text-gray-600">{friend.email}</p>
 
                                         {/* Placeholder for profile link */}
                                         <button
                                             className="mt-4 px-4 py-2 text-sm font-medium text-white rounded-md"
                                             style={{ backgroundColor: brandNavy }}
                                             onClick={() => {
-                                                router.push(`/profile/${friend.email}`);
+                                                router.push(`/profile/${friend.public_id}`);
                                             }}
                                         >
                                             View Profile
@@ -1119,15 +1118,13 @@ const ProfilePage: React.FC = () => {
                                             {follower.first_name} {follower.last_name}
                                         </h3>
 
-                                        {/* Friend's email */}
-                                        <p className="text-sm text-gray-600">{follower.email}</p>
 
                                         {/* Placeholder for profile link */}
                                         <button
                                             className="mt-4 px-4 py-2 text-sm font-medium text-white rounded-md"
                                             style={{ backgroundColor: brandNavy }}
                                             onClick={() => {
-                                                router.push(`/profile/${follower.email}`);
+                                                router.push(`/profile/${follower.public_id}`);
                                             }}
                                         >
                                             View Profile

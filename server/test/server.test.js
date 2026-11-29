@@ -28,6 +28,31 @@ function runDatabase(sql, parameters = []) {
     });
 }
 
+function getDatabase(sql, parameters = []) {
+    const database = new sqlite3.Database(TEST_DATABASE_PATH);
+    return new Promise((resolve, reject) => {
+        database.get(sql, parameters, (error, row) => {
+            database.close();
+            if (error) {
+                reject(error);
+                return;
+            }
+            resolve(row);
+        });
+    });
+}
+
+const EMAIL_PATTERN = /[^\s"@]+@[^\s"@]+\.[a-z]{2,}/i;
+
+function assertNoEmails(payload, label) {
+    const serialized = JSON.stringify(payload);
+    assert.equal(
+        EMAIL_PATTERN.test(serialized),
+        false,
+        `${label} exposes an email address: ${serialized.match(EMAIL_PATTERN)?.[0]}`,
+    );
+}
+
 async function waitForServer(timeoutMs = 10000) {
     const deadline = Date.now() + timeoutMs;
 
@@ -137,9 +162,12 @@ test('public marketplace endpoints exclude draft and archived listings', async (
         ['Archived listing'],
     );
 
+    const { public_id: publicId } = await getDatabase(
+        `SELECT public_id FROM User WHERE email = 'user1@email.com'`,
+    );
     const [allPostsResponse, profilePostsResponse] = await Promise.all([
         fetch(`${BASE_URL}/api/posts-all`),
-        fetch(`${BASE_URL}/api/profile/posts?ownerID=user1@email.com`),
+        fetch(`${BASE_URL}/api/profile/posts?user=${publicId}`),
     ]);
     assert.equal(allPostsResponse.status, 200);
     assert.equal(profilePostsResponse.status, 200);
@@ -150,6 +178,68 @@ test('public marketplace endpoints exclude draft and archived listings', async (
     assert.equal(publicTitles.includes('Archived listing'), false);
     assert.equal(profileTitles.includes('Private draft listing'), false);
     assert.equal(profileTitles.includes('Archived listing'), false);
+});
+
+test('every user has a unique public ID', async () => {
+    const counts = await getDatabase(
+        `SELECT COUNT(*) AS users,
+                COUNT(public_id) AS with_public_id,
+                COUNT(DISTINCT public_id) AS distinct_public_ids
+         FROM User`,
+    );
+    assert.ok(counts.users > 0);
+    assert.equal(counts.with_public_id, counts.users);
+    assert.equal(counts.distinct_public_ids, counts.users);
+
+    await runDatabase(
+        `INSERT INTO User (email, first_name, last_name) VALUES ('new.user@example.com', 'New', 'User')`,
+    );
+    const newUser = await getDatabase(
+        `SELECT public_id FROM User WHERE email = 'new.user@example.com'`,
+    );
+    assert.match(newUser.public_id, /^[0-9a-f]{16}$/);
+});
+
+test('public endpoints never expose email addresses', async () => {
+    const { public_id: publicId } = await getDatabase(
+        `SELECT public_id FROM User WHERE email = 'user1@email.com'`,
+    );
+    const endpoints = [
+        '/api/posts/trending',
+        '/api/posts-all',
+        `/api/profile/posts?user=${publicId}`,
+        `/api/profile/followers?user=${publicId}`,
+        `/api/users/${publicId}`,
+    ];
+
+    for (const endpoint of endpoints) {
+        const response = await fetch(`${BASE_URL}${endpoint}`);
+        assert.equal(response.status, 200, `${endpoint} returned ${response.status}`);
+        assertNoEmails(await response.json(), endpoint);
+    }
+
+    const trending = await (await fetch(`${BASE_URL}/api/posts/trending`)).json();
+    assert.ok(trending.trending.some((post) => post.lister.username === publicId)
+        || trending.trending.every((post) => /^[0-9a-f]{16}$/.test(post.lister.username)));
+});
+
+test('public profiles are looked up by public ID, not email', async () => {
+    const { public_id: publicId } = await getDatabase(
+        `SELECT public_id FROM User WHERE email = 'user1@email.com'`,
+    );
+    const profile = await (await fetch(`${BASE_URL}/api/users/${publicId}`)).json();
+    assert.equal(profile.user.public_id, publicId);
+    assert.equal(profile.user.first_name, 'John');
+    assert.equal('email' in profile.user, false);
+
+    const [byEmail, unknownUser, legacyLookup] = await Promise.all([
+        fetch(`${BASE_URL}/api/users/user1@email.com`),
+        fetch(`${BASE_URL}/api/profile/posts?user=does-not-exist`),
+        fetch(`${BASE_URL}/api/profile?email=user1@email.com`),
+    ]);
+    assert.equal(byEmail.status, 404);
+    assert.equal(unknownUser.status, 404);
+    assert.equal(legacyLookup.status, 404);
 });
 
 test('protected endpoints reject requests without an access token', async () => {

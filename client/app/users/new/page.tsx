@@ -44,7 +44,7 @@ function NewUsersPage() {
     if (!valid) return;
 
     // get data from this logged in user
-    const newUserData = {email: user.email, first_name, last_name, bio};
+    const newUserData = { first_name, last_name, bio };
 
     // send data through POST
     const response = await fetch(apiUrl('/api/users/new'), {
