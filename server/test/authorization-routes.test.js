@@ -439,3 +439,71 @@ test('rental intent is preserved without archiving the listing', async () => {
 test('the authorization fixture created separate pending transactions', () => {
     assert.notEqual(aliceTransactionId, bobTransactionId);
 });
+
+test('startup removes invalid legacy cart items but keeps valid ones', async () => {
+    const seededUndated = await get(
+        `SELECT COUNT(*) AS count
+         FROM Transaction_Listing TL
+         JOIN Transactions T USING (transaction_id)
+         WHERE T.status = 'pending'
+           AND TL.intent = 'rental'
+           AND (TL.rental_start_date IS NULL OR TL.rental_end_date IS NULL)`,
+    );
+    assert.equal(seededUndated.count, 0, 'seeded carts should not contain undated rentals');
+    const seededOwnItems = await get(
+        `SELECT COUNT(*) AS count
+         FROM Transaction_Listing TL
+         JOIN Transactions T USING (transaction_id)
+         JOIN Post P ON P.post_id = TL.post_id
+         WHERE T.status = 'pending' AND P.owner_id = T.email`,
+    );
+    assert.equal(seededOwnItems.count, 0, 'seeded carts should not contain the owner\'s own listings');
+
+    await run(`INSERT INTO User (email, first_name, last_name) VALUES ('carol@example.com', 'Carol', 'Cart')`);
+    await run(
+        `INSERT OR IGNORE INTO Transactions (email, status) VALUES ('carol@example.com', 'pending')`,
+    );
+    const { transaction_id: cartId } = await get(
+        `SELECT transaction_id FROM Transactions WHERE email = 'carol@example.com' AND status = 'pending'`,
+    );
+    const cart = { lastID: cartId };
+    const rentalPost = await get(`SELECT post_id FROM Post WHERE bflag = 1 ORDER BY post_id LIMIT 1`);
+    const purchasePost = await get(
+        `SELECT post_id FROM Post WHERE sflag = 1 AND post_id <> ? ORDER BY post_id LIMIT 1`,
+        [rentalPost.post_id],
+    );
+    const datedPost = await get(
+        `SELECT post_id FROM Post WHERE bflag = 1 AND post_id NOT IN (?, ?) ORDER BY post_id LIMIT 1`,
+        [rentalPost.post_id, purchasePost.post_id],
+    );
+    await run(
+        `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price)
+         VALUES (?, ?, 'rental', 5)`,
+        [cart.lastID, rentalPost.post_id],
+    );
+    await run(
+        `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price)
+         VALUES (?, ?, 'purchase', 5)`,
+        [cart.lastID, purchasePost.post_id],
+    );
+    await run(
+        `INSERT INTO Transaction_Listing (
+            transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date
+         ) VALUES (?, ?, 'rental', 5, '2030-01-01', '2030-01-03')`,
+        [cart.lastID, datedPost.post_id],
+    );
+
+    await initializeDatabase(database, { seed: true });
+
+    const remaining = await new Promise((resolve, reject) => {
+        database.all(
+            `SELECT post_id, intent FROM Transaction_Listing WHERE transaction_id = ? ORDER BY post_id`,
+            [cart.lastID],
+            (error, rows) => (error ? reject(error) : resolve(rows)),
+        );
+    });
+    assert.deepEqual(
+        remaining.map((row) => row.post_id).sort((a, b) => a - b),
+        [purchasePost.post_id, datedPost.post_id].sort((a, b) => a - b),
+    );
+});

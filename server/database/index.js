@@ -158,6 +158,26 @@ async function normalizePendingCarts(db) {
             CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_pending_user
                 ON Transactions(email)
                 WHERE status = 'pending';
+
+            -- Legacy seed rows can leave cart items the API would never
+            -- accept: rental requests without dates, or a seller's own
+            -- listing. Checkout rejects either one, which blocks the whole
+            -- cart, so remove them.
+            DELETE FROM Transaction_Listing
+            WHERE transaction_id IN (
+                      SELECT transaction_id FROM Transactions WHERE status = 'pending'
+                  )
+              AND (
+                  (intent = 'rental'
+                   AND (rental_start_date IS NULL OR rental_end_date IS NULL))
+                  OR EXISTS (
+                      SELECT 1
+                      FROM Transactions CartOwner
+                      JOIN Post ON Post.post_id = Transaction_Listing.post_id
+                      WHERE CartOwner.transaction_id = Transaction_Listing.transaction_id
+                        AND Post.owner_id = CartOwner.email
+                  )
+              );
         `);
         await exec(db, 'COMMIT;');
     } catch (error) {
