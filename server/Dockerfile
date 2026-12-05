@@ -5,6 +5,12 @@ FROM node:22-trixie-slim
 
 COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 
+# The slim image has no system certificate bundle. Node ships its own, but
+# Litestream (a Go binary) needs the system one to reach S3/R2 over HTTPS.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY package.json package-lock.json ./

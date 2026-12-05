@@ -79,7 +79,7 @@ Phases 0–3 produce a complete rental and offer experience. Phases 4–7 make i
 - [x] Overlapping pending requests are declined on approval.
 - [ ] Backups run and a restore has been tested once. *Snapshot backup and restore are built and tested (`server/test/backup.test.js`). Litestream config, image, and entrypoint are ready; it starts once a bucket and Railway variables are set up and a restore is tested ([backups.md](backups.md#one-time-setup-you-need-to-do-this)).*
 - [x] Shared UI components are used by at least the existing cart and rental pages.
-- [ ] CI is green. *Every CI step passes locally: server `npm ci`, audit (0 vulnerabilities), and tests; client audit and build. The pre-existing `tar` advisory is fixed by overriding `tar` to 8 in `server/package.json` (`sqlite3` 6.0.1 still asks for 7; its install and source-unpack steps were checked with 8). Check this off once the GitHub Actions run passes.*
+- [x] CI is green. *GitHub Actions passed on `35b8b51`. The pre-existing `tar` advisory is fixed by overriding `tar` to 8 in `server/package.json`.*
 
 ---
 
