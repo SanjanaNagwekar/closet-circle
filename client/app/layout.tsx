@@ -2,6 +2,8 @@ import './globals.css'
 import type { Metadata } from 'next'
 import { Inter } from 'next/font/google'
 import { UserProvider } from '@auth0/nextjs-auth0/client'; // to wrap page with UserProvider
+import MobileTabBar from './components/MobileTabBar'
+import { ToastProvider } from './components/ui/Toast'
 
 const inter = Inter({ subsets: ['latin'] })
 
@@ -18,7 +20,12 @@ export default function RootLayout({
   return (
     <html lang="en">
       <UserProvider>
-      <body className={inter.className}>{children}</body>
+      <body className={`${inter.className} has-mobile-tab-bar`}>
+        <ToastProvider>
+          {children}
+          <MobileTabBar />
+        </ToastProvider>
+      </body>
       </UserProvider>
     </html>
   )

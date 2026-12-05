@@ -181,7 +181,9 @@ async function replaceListingDetails(db, postId, listing, status, imageUrls) {
     }
 }
 
-module.exports = (db, { requireUser }, { imageUpload, uploadsPath }) => {
+const noLimit = (req, res, next) => next();
+
+module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, uploadsPath }) => {
     const router = express.Router();
     const uploadImages = imageUpload.array('images', 5);
 
@@ -197,7 +199,7 @@ module.exports = (db, { requireUser }, { imageUpload, uploadsPath }) => {
         res.json({ listings });
     }));
 
-    router.post('/', ...requireUser, uploadImages, asyncRoute(async (req, res) => {
+    router.post('/', ...requireUser, uploadLimiter, uploadImages, asyncRoute(async (req, res) => {
         const files = req.files || [];
         try {
             validateImageSignatures(files);
@@ -247,7 +249,7 @@ module.exports = (db, { requireUser }, { imageUpload, uploadsPath }) => {
         }
     }));
 
-    router.put('/:postId', ...requireUser, uploadImages, asyncRoute(async (req, res) => {
+    router.put('/:postId', ...requireUser, uploadLimiter, uploadImages, asyncRoute(async (req, res) => {
         const files = req.files || [];
         try {
             validateImageSignatures(files);

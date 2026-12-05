@@ -1,8 +1,27 @@
 const express = require('express');
 const { all, exec, get, run } = require('../database');
+const { calendarDaysInclusive, isCalendarDate, today } = require('../dates');
+const { calendarDateSchema, idSchema, validate, z } = require('../validation');
 
-const CART_INTENTS = new Set(['purchase', 'rental']);
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const INVALID_CART_OPTION = 'Choose a valid listing and cart option';
+const INVALID_DATES = 'Choose valid rental dates';
+// Rentals cover at least two calendar days: one for pickup, one for drop-off.
+const MIN_RENTAL_DAYS = 2;
+
+const addItemSchema = z.object({
+    postId: idSchema(INVALID_CART_OPTION),
+    intent: z.enum(['purchase', 'rental'], { error: INVALID_CART_OPTION }).default('purchase'),
+    startDate: calendarDateSchema(INVALID_DATES).optional(),
+    endDate: calendarDateSchema(INVALID_DATES).optional(),
+}).superRefine((body, context) => {
+    if (body.intent === 'rental' && (!body.startDate || !body.endDate)) {
+        context.addIssue({ code: 'custom', message: INVALID_DATES, path: ['startDate'] });
+    }
+});
+
+const postIdParams = z.object({
+    postId: idSchema('Cart item not found'),
+});
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -14,27 +33,16 @@ function httpError(statusCode, message) {
     return error;
 }
 
-function parseRentalDates(startDateValue, endDateValue) {
-    const startDate = String(startDateValue || '');
-    const endDate = String(endDateValue || '');
-    if (!DATE_PATTERN.test(startDate) || !DATE_PATTERN.test(endDate)) {
-        throw httpError(400, 'Choose valid rental dates');
+// `todayDate` is today's calendar date in the app timezone (see dates.js).
+function parseRentalDates(startDate, endDate, todayDate) {
+    if (!isCalendarDate(startDate) || !isCalendarDate(endDate)) {
+        throw httpError(400, INVALID_DATES);
     }
-
-    const start = new Date(`${startDate}T00:00:00Z`);
-    const end = new Date(`${endDate}T00:00:00Z`);
-    if (
-        Number.isNaN(start.getTime())
-        || Number.isNaN(end.getTime())
-        || start.toISOString().slice(0, 10) !== startDate
-        || end.toISOString().slice(0, 10) !== endDate
-    ) {
-        throw httpError(400, 'Choose valid rental dates');
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    if (startDate < today) throw httpError(400, 'Rental start date cannot be in the past');
+    if (startDate < todayDate) throw httpError(400, 'Rental start date cannot be in the past');
     if (endDate < startDate) throw httpError(400, 'Rental end date must be on or after the start date');
+    if (calendarDaysInclusive(startDate, endDate) < MIN_RENTAL_DAYS) {
+        throw httpError(400, `Rentals are at least ${MIN_RENTAL_DAYS} days, to allow for pickup and drop-off`);
+    }
     return { startDate, endDate };
 }
 
@@ -161,8 +169,10 @@ async function loadAvailableListing(db, postId) {
     );
 }
 
-module.exports = (db, { requireUser }) => {
+// `options.now` lets tests pin the clock; production uses the real time.
+module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
     const router = express.Router();
+    const todayDate = () => today({ now: now() });
 
     router.get('/', ...requireUser, asyncRoute(async (req, res) => {
         const cart = await pendingCart(db, req.currentUser.email);
@@ -172,12 +182,8 @@ module.exports = (db, { requireUser }) => {
         });
     }));
 
-    router.post('/items', ...requireUser, asyncRoute(async (req, res) => {
-        const postId = Number(req.body.postId);
-        const intent = String(req.body.intent || 'purchase');
-        if (!Number.isInteger(postId) || !CART_INTENTS.has(intent)) {
-            throw httpError(400, 'Choose a valid listing and cart option');
-        }
+    router.post('/items', ...requireUser, validate({ body: addItemSchema }), asyncRoute(async (req, res) => {
+        const { postId, intent } = req.body;
 
         await exec(db, 'BEGIN IMMEDIATE;');
         try {
@@ -187,7 +193,7 @@ module.exports = (db, { requireUser }) => {
                 throw httpError(409, 'This item is currently committed to a rental');
             }
             const rentalDates = intent === 'rental'
-                ? parseRentalDates(req.body.startDate, req.body.endDate)
+                ? parseRentalDates(req.body.startDate, req.body.endDate, todayDate())
                 : { startDate: null, endDate: null };
             if (
                 intent === 'rental'
@@ -231,10 +237,10 @@ module.exports = (db, { requireUser }) => {
         }
     }));
 
-    router.delete('/items/:postId', ...requireUser, asyncRoute(async (req, res) => {
-        const postId = Number(req.params.postId);
+    router.delete('/items/:postId', ...requireUser, validate({ params: postIdParams }), asyncRoute(async (req, res) => {
+        const { postId } = req.params;
         const cart = await pendingCart(db, req.currentUser.email);
-        if (!Number.isInteger(postId) || !cart) {
+        if (!cart) {
             throw httpError(404, 'Cart item not found');
         }
 
@@ -254,6 +260,7 @@ module.exports = (db, { requireUser }) => {
             const cart = await pendingCart(db, req.currentUser.email);
             const items = await cartItems(db, cart?.transaction_id);
             if (!cart || items.length === 0) throw httpError(400, 'Your cart is empty');
+            const checkoutDate = todayDate();
 
             for (const item of items) {
                 validateAvailableListing(item, req.currentUser.email, item.intent);
@@ -267,6 +274,7 @@ module.exports = (db, { requireUser }) => {
                     const rentalDates = parseRentalDates(
                         item.rental_start_date,
                         item.rental_end_date,
+                        checkoutDate,
                     );
                     if (await hasApprovedConflict(
                         db,

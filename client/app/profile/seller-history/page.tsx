@@ -1,226 +1,178 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
-import Image from 'next/image';
-import { Header, Footer } from '../../explore/ExplorePage';
-import { useUser } from '@auth0/nextjs-auth0/client';
+import React, { useEffect, useState } from 'react';
+import { useUser, withPageAuthRequired } from '@auth0/nextjs-auth0/client';
+
 import { apiUrl } from '@/lib/api';
+import { formatCalendarDate, rentalDayCount, todayInAppTimeZone } from '@/lib/dates';
+import EmptyState from '../../components/ui/EmptyState';
+import ItemRow from '../../components/ui/ItemRow';
+import { SkeletonList } from '../../components/ui/Skeleton';
+import StatCard from '../../components/ui/StatCard';
+import StatusBadge from '../../components/ui/StatusBadge';
+import Tabs from '../../components/ui/Tabs';
+import AccountShell from '../AccountShell';
 
-const brandNavy = '#284472';
-const brandBrown = '#675a5e';
-const ITEMS_PER_PAGE = 6;
+type Tab = 'sold' | 'rented';
 
-interface Product {
-    id        : number;
-    title     : string;
-    price     : number;
-    images    : string[];
-    date      : string;
-    purchased : boolean;
-    borrowed  : boolean;
+interface SaleItem {
+    key: string;
+    title: string;
+    price: number;
+    image?: string;
+    date: string;
+    intent: 'purchase' | 'rental';
     rentalStartDate?: string;
     rentalEndDate?: string;
+    rentalStatus?: string;
 }
 
 interface SellerHistoryOrder {
+    transaction_id: number;
     post_id: number;
     title: string;
     price: number;
     images?: string[];
-    purchased_date: string;
+    purchased_date: string | null;
     intent: 'purchase' | 'rental';
     rental_start_date?: string;
     rental_end_date?: string;
+    rental_status?: string | null;
 }
+
+// "Rented out" lists rentals the owner approved. Pending and declined
+// requests are managed on the rental dashboard instead.
+const RENTED_STATUSES = new Set(['approved', 'completed']);
+
+function rentalBadge(item: SaleItem, today: string): { status: string; label?: string } {
+    if (item.rentalStatus === 'approved' && item.rentalStartDate && item.rentalEndDate) {
+        if (today > item.rentalEndDate) return { status: 'return_due' };
+        if (today >= item.rentalStartDate) return { status: 'active' };
+        return { status: 'approved', label: 'Upcoming' };
+    }
+    return { status: 'completed', label: 'Returned' };
+}
+
+const rentalTotal = (item: SaleItem) => item.price * rentalDayCount(item.rentalStartDate, item.rentalEndDate);
+const money = (value: number) => `$${value.toFixed(2)}`;
 
 const SellerHistoryPage: React.FC = () => {
     const { user } = useUser();
+    const today = todayInAppTimeZone();
+    const [tab, setTab] = useState<Tab>('sold');
+    const [items, setItems] = useState<SaleItem[]>([]);
+    const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
 
-    const [tab, setTab] = useState<'Sold' | 'Borrowed'>('Sold');
-    const [pageMap, setPageMap] = useState({ Sold: 1, Borrowed: 1});
-    const listRef = useRef<HTMLDivElement | null>(null);
-
-    const [soldItems, setSoldOrders] = useState<Product[]>([]); // items for sale
-    const [borrowedItems, setBorrowedOrders] = useState<Product[]>([]); // items for rent
-
-    /* Fetch all ordered items */
     useEffect(() => {
         if (!user) return;
-
+        setIsLoading(true);
         fetch(apiUrl('/api/profile/seller-history'))
-            .then((response) => response.json())
-            .then((data) => {
-                if (!Array.isArray(data.orders)) {
-                    console.error("Invalid data format:", data);
-                    setSoldOrders([]);
-                    return;
+            .then(async (response) => {
+                const data = await response.json();
+                if (!response.ok || !Array.isArray(data.orders)) {
+                    throw new Error(data.error || 'Could not load your sales');
                 }
-
-                const transformed: Product[] = data.orders.map((post: SellerHistoryOrder) => ({
-                    id: post.post_id,
-                    title: post.title,
-                    price: post.price ?? 20, // Default price if not provided
-                    images: post.images, // Use the images array directly
-                    date: post.purchased_date.substring(0, post.purchased_date.indexOf(' ')), // date format yyy-mm-dd (doesnt display timestamp)
-                    purchased: post.intent === 'purchase',
-                    borrowed: post.intent === 'rental',
-                    rentalStartDate: post.rental_start_date,
-                    rentalEndDate: post.rental_end_date,
-                }));
-
-                const purchasedItems = transformed.filter((item) => item.purchased);
-                const borrowedItems = transformed.filter((item) => item.borrowed);
-                setSoldOrders(purchasedItems);
-                setBorrowedOrders(borrowedItems);
-                //setPurchasedOrders(transformed);
+                return data.orders as SellerHistoryOrder[];
             })
-            .catch((error) => console.error('Could not load seller history:', error));
+            .then((orders) => setItems(orders
+                .filter((order) => order.intent === 'purchase' || RENTED_STATUSES.has(order.rental_status ?? ''))
+                .map((order) => ({
+                    key: `${order.transaction_id}-${order.post_id}`,
+                    title: order.title,
+                    price: Number(order.price ?? 0),
+                    image: order.images?.[0],
+                    date: order.purchased_date ? order.purchased_date.slice(0, 10) : '',
+                    intent: order.intent,
+                    rentalStartDate: order.rental_start_date,
+                    rentalEndDate: order.rental_end_date,
+                    rentalStatus: order.rental_status ?? undefined,
+                }))))
+            .catch((error) => setLoadError(error.message))
+            .finally(() => setIsLoading(false));
     }, [user]);
 
-    const items = tab === 'Sold' ? soldItems : borrowedItems;
-    const currentPage = pageMap[tab];
-    const totalPages = Math.ceil(items.length / ITEMS_PER_PAGE);
-    const pagedItems = items.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
-
-    const scrollToTop = () => listRef.current?.scrollIntoView({ behavior: 'smooth' });
-    useEffect(scrollToTop, [currentPage, tab]);
-
-    const totalProfit = soldItems.reduce((sum, item) => sum + item.price, 0).toFixed(2);
-
-    const renderItem = (item: Product) => (
-        <div key={item.id} className="flex items-center gap-6 border p-6 rounded relative">
-            <div className="flex gap-4">
-                {item.images?.length ? (
-                    item.images.map((img: string, i: number) => (
-                        <Image
-                            alt={`${item.title} - Image ${i + 1}`}
-                            className="w-32 h-32 object-cover rounded"
-                            height={128}
-                            key={i}
-                            src={img}
-                            unoptimized
-                            width={128}
-                        />
-                    ))
-                ) : (
-                    <div className="w-32 h-32 bg-gray-200 flex items-center justify-center rounded text-gray-500 text-xs">
-                        No Image
-                    </div>
-                )}
-            </div>
-            <div className="flex-1">
-                <h2 className="text-base font-medium" style={{ color: brandBrown }}>{item.title}</h2>
-                <p className="text-sm font-medium text-gray-600">${item.price.toFixed(2)}</p>
-                {tab === 'Sold' && <p className="text-xs text-gray-500">Sold on: {item.date}</p>}
-                {tab === 'Borrowed' && <p className="text-xs text-gray-500">Borrowed on: {item.date}</p>}
-                {tab === 'Borrowed' && item.rentalStartDate && item.rentalEndDate && (
-                    <p className="text-xs text-gray-500">
-                        Requested dates: {item.rentalStartDate}–{item.rentalEndDate}
-                    </p>
-                )}
-            </div>
-        </div>
-    );
+    const sold = items.filter((item) => item.intent === 'purchase');
+    const rented = items.filter((item) => item.intent === 'rental');
+    const salesTotal = sold.reduce((sum, item) => sum + item.price, 0);
+    const rentalIncome = rented.reduce((sum, item) => sum + rentalTotal(item), 0);
+    const visible = tab === 'sold' ? sold : rented;
 
     return (
-        <div className="account-page min-h-screen flex flex-col bg-white">
-            <Header />
-
-            <div className="account-content container mx-auto py-6 px-4 pb-64 flex-1">
-                <p className="eyebrow">Your activity</p>
-                <h1 className="account-title">My account</h1>
-
-                <div className="flex flex-col md:flex-row gap-8">
-                    {/* Sidebar */}
-                    <div className="w-full md:w-1/4 border rounded-lg overflow-hidden">
-                        {['Profile', 'Order History', 'Seller History', 'Rental Dashboard'].map((label) => (
-                            <div
-                                key={label}
-                                onClick={() => {
-                                    if (label === 'Profile') location.href = '/profile';
-                                    if (label === 'Order History') location.href = '/profile/order-history';
-                                    if (label === 'Seller History') location.href = '/profile/seller-history';
-                                    if (label === 'Rental Dashboard') location.href = '/profile/rentals';
-                                }}
-                                className={`flex items-center p-4 cursor-pointer ${label === 'Seller History' ? 'font-semibold' : 'font-normal'} text-black text-lg`}
-                            >
-                                <span>{label}</span>
-                                <span className="ml-auto">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="9 18 15 12 9 6" />
-                                    </svg>
-                                </span>
-                            </div>
-                        ))}
-                    </div>
-
-                    {/* Main content */}
-                    <div className="w-full md:w-3/4">
-                        <h2 style={{ color: brandBrown }} className="text-2xl font-semibold mb-4">Seller History</h2>
-
-                        {/* Summary */}
-                        <div className="mb-6 text-lg text-gray-700 space-y-1">
-                            <p>Total Profit: <span className="font-semibold">${totalProfit}</span></p>
-                            <p>Products Sold: <span className="font-semibold">{soldItems.length}</span></p>
-                            <p>Products Borrowed: <span className="font-semibold">{borrowedItems.length}</span></p>
-                        </div>
-
-                        {/* Tabs */}
-                        <div className="flex gap-4 mb-6">
-                            {(['Sold', 'Borrowed'] as const).map((label) => (
-                                <button
-                                    key={label}
-                                    onClick={() => setTab(label)}
-                                    className={`py-2 px-4 rounded ${tab === label ? 'text-white' : 'text-gray-800 bg-gray-100'}`}
-                                    style={{ backgroundColor: tab === label ? brandNavy : undefined }}
-                                >
-                                    {label}
-                                </button>
-                            ))}
-                        </div>
-
-                        {/* Item list */}
-                        <div className="space-y-8" ref={listRef}>
-                            {pagedItems.map(renderItem)}
-                        </div>
-
-                        {/* Pagination */}
-                        {totalPages > 1 && (
-                            <div className="mt-6 flex justify-center gap-4" style={{ color: brandNavy }}>
-                                <button
-                                    onClick={() =>
-                                        setPageMap((prev) => ({
-                                            ...prev,
-                                            [tab]: Math.max(prev[tab] - 1, 1),
-                                        }))
-                                    }
-                                    disabled={currentPage === 1}
-                                    className="px-4 py-2 border rounded disabled:opacity-50"
-                                >
-                                    Previous
-                                </button>
-                                <span className="text-sm mt-2">Page {currentPage} of {totalPages}</span>
-                                <button
-                                    onClick={() =>
-                                        setPageMap((prev) => ({
-                                            ...prev,
-                                            [tab]: Math.min(prev[tab] + 1, totalPages),
-                                        }))
-                                    }
-                                    disabled={currentPage === totalPages}
-                                    className="px-4 py-2 border rounded disabled:opacity-50"
-                                >
-                                    Next
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                </div>
+        <AccountShell
+            active="sales"
+            description="What you've sold and rented out, and what it earned."
+            title="Sales"
+        >
+            <div className="ui-stats">
+                <StatCard icon="tag" label="Sales" note={`${sold.length} ${sold.length === 1 ? 'item' : 'items'} sold`} value={isLoading ? '—' : money(salesTotal)} />
+                <StatCard icon="calendar" label="Rental income" note={`${rented.length} approved ${rented.length === 1 ? 'rental' : 'rentals'}`} value={isLoading ? '—' : money(rentalIncome)} />
+                <StatCard icon="sparkle" label="Total earned" note="Paid directly between members" value={isLoading ? '—' : money(salesTotal + rentalIncome)} />
             </div>
 
-            <Footer />
-        </div>
+            <section className="ui-panel">
+                <div className="ui-panel__header">
+                    <Tabs
+                        items={[
+                            { value: 'sold', label: 'Sold', count: isLoading ? undefined : sold.length },
+                            { value: 'rented', label: 'Rented out', count: isLoading ? undefined : rented.length },
+                        ]}
+                        label="Sale types"
+                        onChange={setTab}
+                        value={tab}
+                    />
+                </div>
+
+                {isLoading ? (
+                    <SkeletonList count={3} label="Loading your sales…" />
+                ) : loadError ? (
+                    <EmptyState
+                        action={{ label: 'Try again', onClick: () => window.location.reload() }}
+                        description={loadError}
+                        title="We couldn't load your sales"
+                    />
+                ) : visible.length === 0 ? (
+                    <EmptyState
+                        action={{ label: 'Go to my closet', href: '/profile' }}
+                        description={tab === 'sold'
+                            ? 'When someone buys one of your listings, it will appear here.'
+                            : 'Rentals you approve will appear here.'}
+                        title={tab === 'sold' ? 'No sales yet' : 'Nothing rented out yet'}
+                    />
+                ) : (
+                    <div className="ui-list">
+                        {visible.map((item) => {
+                            if (item.intent === 'purchase') {
+                                return (
+                                    <ItemRow
+                                        amount={money(item.price)}
+                                        badge={<StatusBadge status="sold" />}
+                                        details={item.date ? <p>Sold {formatCalendarDate(item.date)}</p> : null}
+                                        image={item.image}
+                                        key={item.key}
+                                        title={item.title}
+                                    />
+                                );
+                            }
+                            const badge = rentalBadge(item, today);
+                            const days = rentalDayCount(item.rentalStartDate, item.rentalEndDate);
+                            return (
+                                <ItemRow
+                                    amount={money(rentalTotal(item))}
+                                    amountNote={`${days} days × ${money(item.price)}`}
+                                    badge={<StatusBadge label={badge.label} status={badge.status} />}
+                                    details={<p>{formatCalendarDate(item.rentalStartDate)} – {formatCalendarDate(item.rentalEndDate)}</p>}
+                                    image={item.image}
+                                    key={item.key}
+                                    title={item.title}
+                                />
+                            );
+                        })}
+                    </div>
+                )}
+            </section>
+        </AccountShell>
     );
 };
 
-export default SellerHistoryPage;
+export default withPageAuthRequired(SellerHistoryPage);

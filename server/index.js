@@ -12,6 +12,8 @@ const {
     run,
 } = require('./database');
 const { findUserByPublicId, listPublicPosts, toPublicProfile } = require('./public-data');
+const { appTimeZone } = require('./dates');
+const { createSecurity, trustProxyHops } = require('./security');
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -27,10 +29,21 @@ const clientOrigins = new Set(
 );
 const databasePath = resolveDatabasePath();
 const uploadsPath = resolveUploadsPath(databasePath);
-const apiAuth = createAuth();
+const timeZone = appTimeZone();
+const security = createSecurity();
+const baseAuth = createAuth();
+// Every authenticated route also passes the per-user write limiter, which
+// only counts POST, PUT, PATCH, and DELETE requests.
+const apiAuth = {
+    ...baseAuth,
+    requireUser: [...baseAuth.requireUser, security.writeLimiter],
+};
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', trustProxyHops());
+app.use(security.helmet);
+app.use('/api', security.apiLimiter);
 
 var profileRouter = require("./routes/profile");
 const cartRouter = require('./routes/cart');
@@ -66,6 +79,7 @@ app.use(
     '/api/profile/listings',
     listingsRouter(db, apiAuth, {
         imageUpload: createImageUpload(uploadsPath),
+        uploadLimiter: security.uploadLimiter,
         uploadsPath,
     }),
 );
@@ -154,6 +168,7 @@ async function startServer() {
         server = app.listen(port, host, () => {
             console.log(`Server is running on http://${host}:${port}`);
             console.log(`Database: ${databasePath}`);
+            console.log(`Timezone: ${timeZone}`);
             console.log(`Uploads: ${uploadsPath}`);
             console.log(`Authentication: ${apiAuth.configured ? 'configured' : 'not configured'}`);
             resolve(server);

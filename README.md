@@ -182,8 +182,11 @@ AUTH0_DOMAIN=your-tenant.us.auth0.com \
 AUTH0_AUDIENCE=https://api.closet-circle \
 PORT=8800 \
 HOST=127.0.0.1 \
+APP_TIMEZONE=America/Los_Angeles \
 npm start
 ```
+
+`APP_TIMEZONE` decides what "today" means for rental dates. Rate limits, `TRUST_PROXY_HOPS`, and the Litestream backup variables are described in `server/.env.example`.
 
 For a deployed API, place `DATABASE_PATH` and `UPLOADS_PATH` on persistent storage and run a single API instance. The database uses WAL mode and a write timeout so reads can continue during normal writes. Multiple allowed origins can be supplied as a comma-separated `CLIENT_ORIGINS` value.
 
@@ -193,8 +196,13 @@ Database commands:
 npm run db:migrate  # apply pending schema migrations
 npm run db:seed     # add demo data when the database is empty
 npm run db:setup    # migrate and seed an empty database
+npm run db:seed:activity  # local only: add demo members, orders, and rentals in every state
 npm run db:reset    # rebuild the local database from scratch
+npm run db:backup   # snapshot the database and uploads to ./backups
+npm run db:restore -- <snapshot-folder> --yes  # restore a snapshot (stop the API first)
 ```
+
+Continuous backups use Litestream; see [documentation/backups.md](documentation/backups.md) for setup and restore steps.
 
 The API exposes `/health` for process health and `/ready` for database and authentication readiness.
 

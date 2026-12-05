@@ -89,102 +89,51 @@ module.exports = (db, { requireUser }) => {
     }));
 
 
-    // GET purchased transactions for a user
-    router.get("/order-history/purchased", ...requireUser, (req, res) => {
-        const email = req.currentUser.email;
-        const queryTransaction = `SELECT transaction_id, purchased_date FROM Transactions WHERE email = ? AND status = 'purchased'`;
-        const queryListings = `
-            SELECT post_id, intent, unit_price, rental_start_date, rental_end_date
-            FROM Transaction_Listing WHERE transaction_id = ?`
-        const queryPosts = `SELECT title, price, sflag, bflag FROM Post WHERE post_id = ?`
-        const queryPostImage = `SELECT image_url FROM Post_Image WHERE post_id = ?`
-
-        db.all(queryTransaction, [email], (err, transactions) => {
-            if (err) {
-                console.error(err.message);
-                res.status(500).json({ error: err.message });
-                return;
-            }
-
-            if (!transactions) {
-                // No purchased transactions found
-                res.json({ orders: [] });
-                return;
-            }
-
-            // Find all listings for all found transactions for this user
-            const transactionPromises = transactions.map((transaction) => {
-                return new Promise((resolve, reject) => {
-                    // Find all listings in the transaction
-                    db.all(queryListings, [transaction.transaction_id], (err, listingItems) => {
-                        if (err) {
-                            console.error(err.message);
-                            res.status(500).json({ error: err.message });
-                            return;
-                        }
-
-                        if (!listingItems || listingItems.length === 0) {
-                            // No listings
-                            res.json({ orders: [] });
-                            return;
-                        }
-
-                        // Fetch details for each post in the cart
-                        const orderDetailsPromises = listingItems.map((item) => {
-                            return new Promise((resolve, reject) => {
-                                db.get(queryPosts, [item.post_id], (err, post) => {
-                                    if (err) {
-                                        reject(err);
-                                        return;
-                                    }
-
-                                    if (!post) {
-                                        resolve(null);
-                                        return;
-                                    }
-
-                                    // Fetch post images
-                                    db.all(queryPostImage, [item.post_id], (err, images) => {
-                                        if (err) {
-                                            reject(err);
-                                            return;
-                                        }
-
-                                        post.images = images.map((img) => img.image_url);
-                                        resolve({
-                                            ...post,
-                                            post_id: item.post_id,
-                                            price: item.unit_price ?? post.price,
-                                            intent: item.intent,
-                                            rental_start_date: item.rental_start_date,
-                                            rental_end_date: item.rental_end_date,
-                                            purchased_date: transaction.purchased_date,
-                                        });
-                                    });
-                                });
-                            });
-                        });
-
-                        Promise.all(orderDetailsPromises)
-                            // Filter out any null results
-                            .then(results => resolve(results.filter(r => r !== null)))
-                            .catch(reject);
-                    });
-                });
-            });
-
-            // Resolve all promises and return order details
-            Promise.all(transactionPromises)
-                .then((orderDetails) => {
-                    const flattenedOrders = orderDetails.flat();
-                    res.json( { orders: flattenedOrders});
-                })
-                .catch((error) => {
-                    console.error(error.message);
-                    res.status(500).json({ error: error.message });
-                })
-            })
-        })
+    // GET the signed-in user's checked-out orders: purchases, plus rental
+    // requests with their current status (pending, approved, declined,
+    // cancelled, completed) so the page can group them correctly.
+    router.get("/order-history/purchased", ...requireUser, asyncRoute(async (req, res) => {
+        const orders = await all(
+            db,
+            `SELECT TL.transaction_id, TL.post_id, P.title, P.sflag, P.bflag,
+                    COALESCE(TL.unit_price, P.price) AS price,
+                    TL.intent, TL.rental_start_date, TL.rental_end_date,
+                    T.purchased_date,
+                    RR.rental_id, RR.status AS rental_status
+             FROM Transactions T
+             JOIN Transaction_Listing TL ON TL.transaction_id = T.transaction_id
+             JOIN Post P ON P.post_id = TL.post_id
+             LEFT JOIN Rental_Request RR
+                    ON RR.transaction_id = TL.transaction_id
+                   AND RR.post_id = TL.post_id
+                   AND RR.renter_email = T.email
+             WHERE T.email = ? AND T.status = 'purchased'
+             ORDER BY T.purchased_date DESC, TL.transaction_id DESC, P.post_id`,
+            [req.currentUser.email],
+        );
+        const images = await all(
+            db,
+            `SELECT post_id, image_url FROM Post_Image
+             WHERE post_id IN (
+                 SELECT TL.post_id FROM Transaction_Listing TL
+                 JOIN Transactions T ON T.transaction_id = TL.transaction_id
+                 WHERE T.email = ? AND T.status = 'purchased'
+             )
+             ORDER BY post_id, image_id`,
+            [req.currentUser.email],
+        );
+        const imagesByPost = new Map();
+        for (const image of images) {
+            if (!imagesByPost.has(image.post_id)) imagesByPost.set(image.post_id, []);
+            imagesByPost.get(image.post_id).push(image.image_url);
+        }
+        res.json({
+            orders: orders.map((order) => ({
+                ...order,
+                images: imagesByPost.get(order.post_id) || [],
+            })),
+        });
+    }));
 
     // GET seller transaction history for the authenticated seller
     router.get("/seller-history", ...requireUser, (req, res) => {
@@ -199,10 +148,16 @@ module.exports = (db, { requireUser }) => {
                 TL.intent,
                 TL.rental_start_date,
                 TL.rental_end_date,
-                T.purchased_date
+                T.purchased_date,
+                TL.transaction_id,
+                RR.rental_id,
+                RR.status AS rental_status
             FROM Transaction_Listing TL
             JOIN Transactions T ON T.transaction_id = TL.transaction_id
             JOIN Post P ON P.post_id = TL.post_id
+            LEFT JOIN Rental_Request RR
+                   ON RR.transaction_id = TL.transaction_id
+                  AND RR.post_id = TL.post_id
             WHERE T.status = 'purchased'
               AND P.owner_id = ?
             ORDER BY T.purchased_date DESC, P.post_id DESC`;

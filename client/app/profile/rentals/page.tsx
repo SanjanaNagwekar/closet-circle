@@ -1,13 +1,22 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import Image from 'next/image';
 import { withPageAuthRequired } from '@auth0/nextjs-auth0/client';
 
 import { apiUrl } from '@/lib/api';
-import { Footer, Header } from '../../explore/ExplorePage';
+import { formatCalendarDate, rentalDayCount, todayInAppTimeZone } from '@/lib/dates';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import EmptyState from '../../components/ui/EmptyState';
+import ItemRow from '../../components/ui/ItemRow';
+import { SkeletonList } from '../../components/ui/Skeleton';
+import StatusBadge from '../../components/ui/StatusBadge';
+import Tabs from '../../components/ui/Tabs';
+import { useToast } from '../../components/ui/Toast';
+import AccountShell from '../AccountShell';
 
 type RentalStatus = 'pending' | 'approved' | 'declined' | 'cancelled' | 'completed';
+type RentalAction = 'approved' | 'declined' | 'cancelled' | 'completed';
+type View = 'buyer' | 'seller';
 
 interface RentalRequest {
   rental_id: number;
@@ -25,250 +34,251 @@ interface RentalRequest {
   seller_last_name: string;
 }
 
-interface RentalCardProps {
-  isSeller: boolean;
-  isUpdating: boolean;
-  onStatusChange: (rentalId: number, status: RentalStatus) => void;
+interface PendingAction {
   rental: RentalRequest;
+  status: RentalAction;
 }
 
-function daysBetween(startDate: string, endDate: string) {
-  return Math.floor(
-    (Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`))
-    / 86_400_000,
-  ) + 1;
-}
-
-function displayDate(date: string) {
-  return new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
-
-function displayStatus(rental: RentalRequest) {
-  const today = new Date().toISOString().slice(0, 10);
-  if (rental.status === 'approved' && today >= rental.start_date && today <= rental.end_date) {
-    return 'Active';
+// Approved rentals show where they are in time, using today's date in the
+// app timezone (not UTC).
+function badgeFor(rental: RentalRequest, today: string): { status: string; label?: string } {
+  if (rental.status === 'approved') {
+    if (today > rental.end_date) return { status: 'return_due' };
+    if (today >= rental.start_date) return { status: 'active' };
+    return { status: 'approved', label: 'Upcoming' };
   }
-  if (rental.status === 'approved' && today > rental.end_date) return 'Return due';
-  return rental.status.charAt(0).toUpperCase() + rental.status.slice(1);
+  if (rental.status === 'completed') return { status: 'completed', label: 'Returned' };
+  return { status: rental.status };
 }
 
-function RentalCard({ isSeller, isUpdating, onStatusChange, rental }: RentalCardProps) {
-  const days = daysBetween(rental.start_date, rental.end_date);
-  const today = new Date().toISOString().slice(0, 10);
-  const otherParty = isSeller
-    ? `${rental.renter_first_name} ${rental.renter_last_name}`
-    : `${rental.seller_first_name} ${rental.seller_last_name}`;
+const ACTION_COPY: Record<RentalAction, {
+  title: string;
+  confirmLabel: string;
+  tone: 'default' | 'danger';
+  success: string;
+}> = {
+  approved: { title: 'Approve this request?', confirmLabel: 'Approve', tone: 'default', success: 'Request approved.' },
+  declined: { title: 'Decline this request?', confirmLabel: 'Decline', tone: 'danger', success: 'Request declined.' },
+  cancelled: { title: 'Cancel your request?', confirmLabel: 'Cancel request', tone: 'danger', success: 'Request cancelled.' },
+  completed: { title: 'Mark this item as returned?', confirmLabel: 'Mark returned', tone: 'default', success: 'Rental marked as returned.' },
+};
 
-  return (
-    <article className="grid gap-5 rounded-xl border bg-white p-5 shadow-sm sm:grid-cols-[140px_1fr]">
-      {rental.images[0] ? (
-        <Image
-          alt={rental.title}
-          className="aspect-square w-full rounded-lg object-cover"
-          height={280}
-          src={rental.images[0]}
-          unoptimized
-          width={280}
-        />
-      ) : (
-        <div className="flex aspect-square items-center justify-center rounded-lg bg-gray-100 text-sm text-gray-500">
-          No image
-        </div>
-      )}
-
-      <div>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-[#284472]">{rental.title}</h2>
-            <p className="text-sm text-gray-600">
-              {isSeller ? 'Requested by' : 'Seller'}: {otherParty}
-            </p>
-          </div>
-          <span className="rounded-full bg-[#fdf5f3] px-3 py-1 text-xs font-semibold text-[#675a5e]">
-            {displayStatus(rental)}
-          </span>
-        </div>
-
-        <dl className="mt-4 grid gap-2 text-sm text-gray-700 sm:grid-cols-2">
-          <div>
-            <dt className="font-medium">Rental dates</dt>
-            <dd>{displayDate(rental.start_date)}–{displayDate(rental.end_date)}</dd>
-          </div>
-          <div>
-            <dt className="font-medium">Estimated total</dt>
-            <dd>{days} {days === 1 ? 'day' : 'days'} · ${(days * rental.daily_rate).toFixed(2)}</dd>
-          </div>
-        </dl>
-
-        <div className="mt-5 flex flex-wrap gap-2">
-          {!isSeller && rental.status === 'pending' && (
-            <button
-              className="rounded-md border border-red-300 px-4 py-2 text-sm text-red-700 disabled:opacity-60"
-              disabled={isUpdating}
-              onClick={() => onStatusChange(rental.rental_id, 'cancelled')}
-              type="button"
-            >
-              Cancel request
-            </button>
-          )}
-          {isSeller && rental.status === 'pending' && (
-            <>
-              <button
-                className="rounded-md bg-[#284472] px-4 py-2 text-sm text-white disabled:opacity-60"
-                disabled={isUpdating}
-                onClick={() => onStatusChange(rental.rental_id, 'approved')}
-                type="button"
-              >
-                Approve
-              </button>
-              <button
-                className="rounded-md border px-4 py-2 text-sm text-[#675a5e] disabled:opacity-60"
-                disabled={isUpdating}
-                onClick={() => onStatusChange(rental.rental_id, 'declined')}
-                type="button"
-              >
-                Decline
-              </button>
-            </>
-          )}
-          {isSeller && rental.status === 'approved' && today >= rental.start_date && (
-            <button
-              className="rounded-md bg-[#675a5e] px-4 py-2 text-sm text-white disabled:opacity-60"
-              disabled={isUpdating}
-              onClick={() => onStatusChange(rental.rental_id, 'completed')}
-              type="button"
-            >
-              Mark returned
-            </button>
-          )}
-        </div>
-      </div>
-    </article>
-  );
+function actionDescription({ rental, status }: PendingAction) {
+  const dates = `${formatCalendarDate(rental.start_date)} – ${formatCalendarDate(rental.end_date)}`;
+  const renter = `${rental.renter_first_name} ${rental.renter_last_name}`.trim();
+  switch (status) {
+    case 'approved':
+      return `${renter} will have ${rental.title} for ${dates}. Any other pending requests for overlapping dates will be declined automatically.`;
+    case 'declined':
+      return `${renter}'s request for ${dates} will be declined.`;
+    case 'cancelled':
+      return `Your request for ${rental.title} (${dates}) will be withdrawn.`;
+    case 'completed':
+      return `Confirm that ${rental.title} is back with you. This can't be undone.`;
+  }
 }
 
 function RentalsPage() {
-  const [activeView, setActiveView] = useState<'buyer' | 'seller'>('buyer');
+  const { showToast } = useToast();
+  const [view, setView] = useState<View>('buyer');
   const [buyerRentals, setBuyerRentals] = useState<RentalRequest[]>([]);
   const [sellerRentals, setSellerRentals] = useState<RentalRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [updatingId, setUpdatingId] = useState<number | null>(null);
-  const [message, setMessage] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const today = todayInAppTimeZone();
+
+  const fetchRentals = useCallback(async () => {
+    const [buyerResponse, sellerResponse] = await Promise.all([
+      fetch(apiUrl('/api/profile/rentals/buyer')),
+      fetch(apiUrl('/api/profile/rentals/seller')),
+    ]);
+    const [buyerData, sellerData] = await Promise.all([buyerResponse.json(), sellerResponse.json()]);
+    if (!buyerResponse.ok) throw new Error(buyerData.error || 'Could not load your rentals');
+    if (!sellerResponse.ok) throw new Error(sellerData.error || 'Could not load rental requests');
+    setBuyerRentals(buyerData.rentals);
+    setSellerRentals(sellerData.rentals);
+    return { sent: buyerData.rentals.length as number, received: sellerData.rentals.length as number };
+  }, []);
 
   const loadRentals = useCallback(async () => {
     setIsLoading(true);
-    setMessage('');
+    setLoadError('');
     try {
-      const [buyerResponse, sellerResponse] = await Promise.all([
-        fetch(apiUrl('/api/profile/rentals/buyer')),
-        fetch(apiUrl('/api/profile/rentals/seller')),
-      ]);
-      const [buyerData, sellerData] = await Promise.all([
-        buyerResponse.json(),
-        sellerResponse.json(),
-      ]);
-      if (!buyerResponse.ok) throw new Error(buyerData.error || 'Could not load your rentals');
-      if (!sellerResponse.ok) throw new Error(sellerData.error || 'Could not load rental requests');
-      setBuyerRentals(buyerData.rentals);
-      setSellerRentals(sellerData.rentals);
+      await fetchRentals();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not load rentals');
+      setLoadError(error instanceof Error ? error.message : 'Could not load rentals');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [fetchRentals]);
 
   useEffect(() => {
-    loadRentals();
-  }, [loadRentals]);
+    setIsLoading(true);
+    fetchRentals()
+      .then(({ sent, received }) => {
+        // Open on the side that has something in it.
+        if (sent === 0 && received > 0) setView('seller');
+      })
+      .catch((error) => setLoadError(error instanceof Error ? error.message : 'Could not load rentals'))
+      .finally(() => setIsLoading(false));
+  }, [fetchRentals]);
 
-  const changeStatus = async (rentalId: number, status: RentalStatus) => {
-    setUpdatingId(rentalId);
-    setMessage('');
+  const confirmAction = async () => {
+    if (!pendingAction) return;
+    const { rental, status } = pendingAction;
+    setIsUpdating(true);
     try {
-      const response = await fetch(apiUrl(`/api/profile/rentals/${rentalId}/status`), {
+      const response = await fetch(apiUrl(`/api/profile/rentals/${rental.rental_id}/status`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Could not update this rental');
-      const updateRental = (rental: RentalRequest) => (
-        rental.rental_id === rentalId
-          ? { ...rental, status: data.rental.status as RentalStatus }
-          : rental
-      );
-      setBuyerRentals((current) => current.map(updateRental));
-      setSellerRentals((current) => current.map(updateRental));
-      setMessage(`Rental request ${status}.`);
+
+      const autoDeclined = Number(data.autoDeclinedCount) || 0;
+      if (autoDeclined > 0) {
+        // Other requests changed too, so reload both lists.
+        await fetchRentals();
+        showToast(
+          `Request approved. ${autoDeclined} overlapping ${autoDeclined === 1 ? 'request was' : 'requests were'} declined.`,
+          { tone: 'success' },
+        );
+      } else {
+        const update = (current: RentalRequest) => (
+          current.rental_id === rental.rental_id ? { ...current, status: data.rental.status as RentalStatus } : current
+        );
+        setBuyerRentals((current) => current.map(update));
+        setSellerRentals((current) => current.map(update));
+        showToast(ACTION_COPY[status].success, { tone: 'success' });
+      }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not update this rental');
+      showToast(error instanceof Error ? error.message : 'Could not update this rental', { tone: 'error' });
     } finally {
-      setUpdatingId(null);
+      setIsUpdating(false);
+      setPendingAction(null);
     }
   };
 
-  const rentals = activeView === 'buyer' ? buyerRentals : sellerRentals;
+  const isSeller = view === 'seller';
+  const rentals = isSeller ? sellerRentals : buyerRentals;
+  const toReview = sellerRentals.filter((rental) => rental.status === 'pending').length;
+  const copy = pendingAction ? ACTION_COPY[pendingAction.status] : null;
+
+  const actionsFor = (rental: RentalRequest) => {
+    const busy = isUpdating && pendingAction?.rental.rental_id === rental.rental_id;
+    const request = (status: RentalAction) => setPendingAction({ rental, status });
+    if (!isSeller && rental.status === 'pending') {
+      return (
+        <button className="ui-button ui-button--ghost ui-button--small" disabled={busy} onClick={() => request('cancelled')} type="button">
+          Cancel request
+        </button>
+      );
+    }
+    if (isSeller && rental.status === 'pending') {
+      return (
+        <>
+          <button className="ui-button ui-button--primary ui-button--small" disabled={busy} onClick={() => request('approved')} type="button">
+            Approve
+          </button>
+          <button className="ui-button ui-button--ghost ui-button--small" disabled={busy} onClick={() => request('declined')} type="button">
+            Decline
+          </button>
+        </>
+      );
+    }
+    if (isSeller && rental.status === 'approved' && today >= rental.start_date) {
+      return (
+        <button className="ui-button ui-button--primary ui-button--small" disabled={busy} onClick={() => request('completed')} type="button">
+          Mark returned
+        </button>
+      );
+    }
+    return null;
+  };
 
   return (
-    <div className="account-page flex min-h-screen flex-col bg-[#fafafa]">
-      <Header />
-      <main className="account-content container mx-auto flex-1 px-4 py-8">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium text-[#675a5e]">Rental dashboard</p>
-            <h1 className="text-3xl font-semibold text-[#284472]">Manage rentals</h1>
-          </div>
-          <div className="flex rounded-lg border bg-white p-1">
-            <button
-              className={`rounded-md px-4 py-2 text-sm ${activeView === 'buyer' ? 'bg-[#284472] text-white' : 'text-gray-700'}`}
-              onClick={() => setActiveView('buyer')}
-              type="button"
-            >
-              My requests ({buyerRentals.length})
+    <AccountShell
+      active="rentals"
+      description="Requests you've sent, and requests to rent your listings."
+      title="Rentals"
+    >
+      <section className="ui-panel">
+        <div className="ui-panel__header">
+          <Tabs
+            items={[
+              { value: 'buyer', label: 'Sent', count: isLoading ? undefined : buyerRentals.length },
+              { value: 'seller', label: 'Received', count: isLoading ? undefined : sellerRentals.length },
+            ]}
+            label="Rental views"
+            onChange={setView}
+            value={view}
+          />
+          {toReview > 0 ? (
+            <button className="ui-attention" onClick={() => setView('seller')} type="button">
+              <span className="ui-attention__dot" />
+              {toReview} {toReview === 1 ? 'request is' : 'requests are'} waiting for your reply
             </button>
-            <button
-              className={`rounded-md px-4 py-2 text-sm ${activeView === 'seller' ? 'bg-[#284472] text-white' : 'text-gray-700'}`}
-              onClick={() => setActiveView('seller')}
-              type="button"
-            >
-              Seller requests ({sellerRentals.length})
-            </button>
-          </div>
+          ) : null}
         </div>
 
-        {message && (
-          <p className="mt-6 rounded-md bg-[#fdf5f3] px-4 py-3 text-sm text-[#675a5e]" role="status">
-            {message}
-          </p>
-        )}
-
-        <div className="mt-8 space-y-5">
-          {isLoading ? (
-            <p className="text-gray-600">Loading rentals…</p>
-          ) : rentals.length === 0 ? (
-            <div className="rounded-xl border bg-white p-10 text-center text-gray-600">
-              {activeView === 'buyer'
-                ? 'You have not submitted any rental requests.'
-                : 'You do not have any rental requests to review.'}
-            </div>
-          ) : rentals.map((rental) => (
-            <RentalCard
-              isSeller={activeView === 'seller'}
-              isUpdating={updatingId === rental.rental_id}
-              key={rental.rental_id}
-              onStatusChange={changeStatus}
-              rental={rental}
+        {isLoading ? (
+          <SkeletonList count={3} label="Loading rentals…" />
+        ) : loadError ? (
+          <EmptyState action={{ label: 'Try again', onClick: loadRentals }} description={loadError} title="We couldn't load your rentals" />
+        ) : rentals.length === 0 ? (
+          isSeller ? (
+            <EmptyState
+              action={{ label: 'List an item', href: '/profile?sell=1' }}
+              description="Requests to rent your listings will appear here for you to approve or decline."
+              title="No requests to review"
             />
-          ))}
-        </div>
-      </main>
-      <Footer />
-    </div>
+          ) : (
+            <EmptyState
+              action={{ label: 'Find something to rent', href: '/explore' }}
+              description="When you request to rent an item, you can follow it here."
+              title="No rental requests yet"
+            />
+          )
+        ) : (
+          <div className="ui-list">
+            {rentals.map((rental) => {
+              const days = rentalDayCount(rental.start_date, rental.end_date);
+              const badge = badgeFor(rental, today);
+              const otherParty = isSeller
+                ? `Requested by ${rental.renter_first_name} ${rental.renter_last_name}`
+                : `From ${rental.seller_first_name} ${rental.seller_last_name}`;
+              return (
+                <ItemRow
+                  actions={actionsFor(rental)}
+                  amount={`$${(days * rental.daily_rate).toFixed(2)}`}
+                  amountNote={`${days} days × $${Number(rental.daily_rate).toFixed(2)}`}
+                  badge={<StatusBadge label={badge.label} status={badge.status} />}
+                  details={<p>{formatCalendarDate(rental.start_date)} – {formatCalendarDate(rental.end_date)}</p>}
+                  image={rental.images[0]}
+                  key={rental.rental_id}
+                  overline={otherParty}
+                  title={rental.title}
+                />
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <ConfirmDialog
+        busy={isUpdating}
+        confirmLabel={copy?.confirmLabel}
+        description={pendingAction ? actionDescription(pendingAction) : undefined}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={confirmAction}
+        open={pendingAction !== null}
+        title={copy?.title ?? ''}
+        tone={copy?.tone}
+      />
+    </AccountShell>
   );
 }
 

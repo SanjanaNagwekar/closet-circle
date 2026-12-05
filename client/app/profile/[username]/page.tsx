@@ -1,499 +1,262 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
-import { useUser, withPageAuthRequired } from '@auth0/nextjs-auth0/client';
-import { useParams }   from 'next/navigation';
-import Image from 'next/image';
-import {
-    Header,
-    Footer,
-    ProductCard,
-    Product,
-} from '../../explore/ExplorePage';
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useUser } from '@auth0/nextjs-auth0/client';
+
 import { apiUrl } from '@/lib/api';
+import SiteFooter from '../../components/SiteFooter';
+import SiteHeader from '../../components/SiteHeader';
+import Avatar from '../../components/ui/Avatar';
+import EmptyState from '../../components/ui/EmptyState';
+import Icon from '../../components/ui/Icon';
+import { Skeleton } from '../../components/ui/Skeleton';
+import Tabs from '../../components/ui/Tabs';
+import { useToast } from '../../components/ui/Toast';
+import { ProductCard, Product, avatar } from '../../explore/ExplorePage';
+import {
+    getUIAudience,
+    getUIColors,
+    getUICondition,
+    getUIType,
+    type MarketplacePost,
+} from '../../explore/marketplace';
 
-/* ============================================
-   BRAND COLORS
-============================================ */
-const brandNavy = '#284472';
-const brandLightPink = "#fdf5f3";
-const brandPink = "#FDEEEA";
-const brandLightBrown = "#efe4e1";
-const brandBrown = "#675a5e";
+type Filter = 'all' | 'rent' | 'sale';
+type Sort = 'newest' | 'price-asc' | 'price-desc';
 
-// — Filter option arrays (copied from Explore)
-const typeOptions      = ['Tops','Bottoms','Outerwear','Dresses','Shoes','Accessories'] as const;
-const genderOptions    = ["Men's","Women's","Kids"] as const;
-const categoryOptions  = ['For Rent','For Sale'] as const;
-const conditionOptions = ['Brand new','Used – Like new','Used – Good','Used – Fair'] as const;
-const sizeOptions      = ['XX-Small','X-Small','Small','Medium','Large','X-Large','XX-Large','3X-Large','4X-Large'] as const;
-const colorOptions     = ['black','white','red','blue','green','pink'] as const;
-
-const audienceMap = [
-    { label: "Women's", dbValue: 1 },
-    { label: "Men's", dbValue: 2 },
-    { label: 'Kids', dbValue: 3 },
-];
-const typeMap = typeOptions.map((label, index) => ({ label, dbValue: index + 4 }));
-const colorMap = colorOptions.map((label, index) => ({ label, dbValue: index + 10 }));
-const conditionMap = new Map([
-    ['new', conditionOptions[0]],
-    ['excellent', conditionOptions[1]],
-    ['good', conditionOptions[2]],
-    ['worn', conditionOptions[3]],
-]);
-
-function labelsFor(values: unknown, options: { label: string; dbValue: number }[]) {
-    if (!Array.isArray(values)) return [];
-    return options
-        .filter((option) => values.includes(option.dbValue))
-        .map((option) => option.label);
+interface PublicUser {
+    public_id: string;
+    first_name: string;
+    last_name: string;
+    bio?: string;
+    join_date?: string;
 }
 
-interface PublicProfilePost {
-    post_id: number;
-    title: string;
-    price: number | null;
-    sflag: number;
-    bflag: number;
-    images: string[];
-    categories: number[];
-    size: string;
-    item_condition: string;
-    description?: string;
+function memberSince(joinDate?: string) {
+    if (!joinDate) return '';
+    const date = new Date(joinDate.replace(' ', 'T'));
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 }
 
-type SortOption = 'Most Popular' | 'Price: Low to High' | 'Price: High to Low';
-
-export default function ProfilePageByUsername() {
+// A member's public closet: who they are, follow, and what they offer.
+export default function PublicProfilePage() {
     const { user } = useUser();
-    const [followToggle, setToggled] = useState(true); // default button shows 'Follow'
-
-    /* basic profile state */
-    const [firstName, setFirstName] = useState('');
-    const [lastName,  setLastName ] = useState('');
-    //const [email,     setEmail    ] = useState('');
-    const [bio,       setBio      ] = useState('');
-    const [items, setClosetItems] = useState<Product[]>([]);
-
-    // 1) grab the URL segment
-    const params        = useParams();
-    const rawParam      = Array.isArray(params.username) ? params.username[0] : params.username || '';
+    const { showToast } = useToast();
+    const params = useParams();
+    const rawParam = Array.isArray(params.username) ? params.username[0] : params.username || '';
     const publicId = decodeURIComponent(rawParam);
-    const [viewerPublicId, setViewerPublicId] = useState<string | null>(null);
 
-    /* get profile info from db */
+    const [member, setMember] = useState<PublicUser | null>(null);
+    const [notFound, setNotFound] = useState(false);
+    const [items, setItems] = useState<Product[]>([]);
+    const [isLoadingItems, setIsLoadingItems] = useState(true);
+    const [followerIds, setFollowerIds] = useState<string[]>([]);
+    const [viewerPublicId, setViewerPublicId] = useState<string | null>(null);
+    const [isFollowBusy, setIsFollowBusy] = useState(false);
+    const [filter, setFilter] = useState<Filter>('all');
+    const [sort, setSort] = useState<Sort>('newest');
+
     useEffect(() => {
         fetch(apiUrl(`/api/users/${encodeURIComponent(publicId)}`))
-        .then(async (response) => {
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || 'Could not load profile');
-            return data;
-        })
-        .then(data => {
-                setFirstName(data.user.first_name);
-                setLastName(data.user.last_name);
-                setBio(data.user.bio);
-        })
-        .catch(error => console.error('Error:', error));
+            .then(async (response) => {
+                if (response.status === 404) {
+                    setNotFound(true);
+                    return;
+                }
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Could not load profile');
+                setMember(data.user);
+            })
+            .catch(console.error);
     }, [publicId]);
 
-    /* the signed-in viewer's own public ID, used for the follow state */
+    useEffect(() => {
+        setIsLoadingItems(true);
+        fetch(apiUrl(`/api/profile/posts?user=${encodeURIComponent(publicId)}`))
+            .then((response) => response.json())
+            .then((data) => setItems((data.posts || []).map((post: MarketplacePost): Product => ({
+                id: post.post_id,
+                title: post.title,
+                price: post.price ?? 0,
+                forSale: post.sflag === 1,
+                forRent: post.bflag === 1,
+                sold: false,
+                type: getUIType(post.categories),
+                audience: getUIAudience(post.categories),
+                colors: getUIColors(post.categories),
+                sizes: post.size ? [post.size] : [],
+                condition: getUICondition(post.item_condition),
+                description: post.description,
+                images: post.images || [],
+                lister: {
+                    display: post.lister?.display ?? '',
+                    username: post.lister?.username ?? publicId,
+                    avatarUrl: post.lister?.avatarUrl ?? avatar(post.lister?.display ?? ''),
+                },
+            }))))
+            .catch(console.error)
+            .finally(() => setIsLoadingItems(false));
+    }, [publicId]);
+
+    useEffect(() => {
+        fetch(apiUrl(`/api/profile/followers?user=${encodeURIComponent(publicId)}`))
+            .then((response) => response.json())
+            .then((data) => setFollowerIds((data.followers || []).map((f: { public_id: string }) => f.public_id)))
+            .catch(console.error);
+    }, [publicId]);
+
     useEffect(() => {
         if (!user) return;
         fetch(apiUrl('/api/users/me'))
-            .then((response) => response.ok ? response.json() : null)
+            .then((response) => (response.ok ? response.json() : null))
             .then((data) => setViewerPublicId(data?.user?.public_id ?? null))
             .catch(console.error);
     }, [user]);
 
-    // 2) User info
-    const userInfo = {
-        first_name:  firstName,
-        last_name:   lastName,
-        bio:         bio,
-        profile_url: 'https://static.vecteezy.com/system/resources/previews/009/960/522/non_2x/paper-shopping-bags-free-vector.jpg',
-        rating:      4.5, // out of 5
-    };         
+    const isOwnProfile = viewerPublicId === publicId;
+    const isFollowing = viewerPublicId !== null && followerIds.includes(viewerPublicId);
 
-    /* fetch user’s closet */
-        useEffect(() => {
-            fetch(apiUrl(`/api/profile/posts?user=${encodeURIComponent(publicId)}`))
-                .then((r) => r.json())
-                .then((data) => {
-                    const transformed: Product[] = data.posts.map((p: PublicProfilePost) => ({
-                        id        : p.post_id,
-                        title     : p.title,
-                        price     : p.price ?? 20,
-                        forSale   : p.sflag === 1,
-                        forRent   : p.bflag === 1,
-                        sold      : false,
-                        images    : p.images,
-                        type      : labelsFor(p.categories, typeMap),
-                        audience  : labelsFor(p.categories, audienceMap),
-                        colors    : labelsFor(p.categories, colorMap),
-                        sizes     : [p.size],
-                        condition : conditionMap.get(p.item_condition) || '',
-                        description: p.description,
-                    }));
-                    
-                    setClosetItems(transformed.length ? [...transformed] : []);
-                })
-                .catch(console.error);
-        }, [publicId]);
-    
-    /* Check if this logged in user is following this profile */
-    /* get this profile's followers, check if logged in user is included, set Unfollow if so */
-    useEffect(() => {
-        if(!user || !viewerPublicId) return;
-        fetch(apiUrl(`/api/profile/followers?user=${encodeURIComponent(publicId)}`))
-            .then((r) => r.json())
-            .then((data) => {
-                const profileFollowers = data.followers.map((f: { public_id: string }) => f.public_id);
-                if (profileFollowers.includes(viewerPublicId)) {
-                    setToggled(false); // false means button shows 'Unfollow'
-                } else {
-                    setToggled(true); // true means button shows 'Follow'
-                }
-            })
-    }, [publicId, user, viewerPublicId]);
-
-  /* 
-    Follow button saves friends to the database through POST
-    If user is already following this profile, removes from friends
-  */
-  const handleFollow = async (e: { preventDefault: () => void; }) => {
-    e.preventDefault();
-    if(!user) return;
-
-    const friendInfo = { user: publicId };
-
-    if (followToggle == true) {
-        // send data through POST
-        const response = await fetch(apiUrl('/api/profile/add-friend'), {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(friendInfo),
-        });
-
-        const result = await response.json();
-
-        // redirect to profile page when user submits form
-        if (response.ok) {
-            // make button show 'Unfollow'
-            setToggled(prev => !prev);
-        } else {
-            console.error('Could not follow this profile:', result);
-        }
-
-    } else {
-        // remove from followers
-        const response = await fetch(apiUrl('/api/profile/remove-friend'), {
-            method: "DELETE",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify(friendInfo),
+    const toggleFollow = async () => {
+        if (!viewerPublicId) return;
+        setIsFollowBusy(true);
+        try {
+            const response = await fetch(apiUrl(isFollowing ? '/api/profile/remove-friend' : '/api/profile/add-friend'), {
+                method: isFollowing ? 'DELETE' : 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user: publicId }),
             });
-
-            const result = await response.json();
-            if (response.ok) {
-                // make button show 'Follow'
-                setToggled(prev => !prev);
-            } else {
-                console.error("Failed to remove friend:", result.error);
-            }
-    }
-    
-  };
-
-    // 4) filter / sort / pagination state
-    const [selTypes,    setTypes]    = useState<string[]>([]);
-    const [selGender,   setGender]   = useState<string[]>([]);
-    const [selCats,     setCats]     = useState<string[]>([]);
-    const [selConds,    setConds]    = useState<string[]>([]);
-    const [selSizes,    setSizes]    = useState<string[]>([]);
-    const [selColors,   setColors]   = useState<string[]>([]);
-    const [priceRange,  setPriceRange] = useState<[number,number]>([0,50]);
-    const [sort,        setSort]     = useState<SortOption>('Most Popular');
-    const [page,        setPage]     = useState(1);
-    const perPage                     = 9;
-
-    const toggle = (val:string, state:string[], setState:React.Dispatch<React.SetStateAction<string[]>>) => {
-        setState(state.includes(val) ? state.filter(x=>x!==val) : [...state,val]);
-        setPage(1);
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.error || 'Could not update follow');
+            setFollowerIds((current) => (isFollowing
+                ? current.filter((id) => id !== viewerPublicId)
+                : [...current, viewerPublicId]));
+        } catch (error) {
+            showToast(error instanceof Error ? error.message : 'Could not update follow', { tone: 'error' });
+        } finally {
+            setIsFollowBusy(false);
+        }
     };
 
-    // 5) apply filters + sort
-    const filtered = useMemo(()=> items.filter((p) => {
-            if (selTypes.length && (!p.type || !p.type.some((c) => selTypes.includes(c)))) return false;
-            if (selGender.length && (!p.audience || !p.audience.some((c) => selGender.includes(c)))) return false;
-    
-            if(selCats.length){
-                const rentMatch = selCats.includes('For Rent') && p.forRent;
-                const saleMatch = selCats.includes('For Sale') && p.forSale;
-                if(!rentMatch && !saleMatch) return false;
-            }
-            if (selConds.length && (!p.condition || !selConds.includes(p.condition))) return false;
-            if (selSizes.length && (!p.sizes || !p.sizes.some((s) => selSizes.includes(s)))) return false;
-            if (selColors.length && (!p.colors || !p.colors.some((c) => selColors.includes(c)))) return false;
-            if (p.price < priceRange[0] || p.price > priceRange[1]) return false;
-            return true;
-        }).sort((a, b) => {
-            if (sort === 'Price: Low to High') return a.price - b.price;
-            if (sort === 'Price: High to Low') return b.price - a.price;
+    const visible = useMemo(() => items
+        .filter((item) => filter === 'all' || (filter === 'rent' ? item.forRent : item.forSale))
+        .sort((a, b) => {
+            if (sort === 'price-asc') return a.price - b.price;
+            if (sort === 'price-desc') return b.price - a.price;
             return Number(b.id) - Number(a.id);
-        }),[selTypes,selGender,selCats,selConds,selSizes,selColors,sort,priceRange,items]);
+        }), [items, filter, sort]);
 
-    // 6) pagination
-    const pages     = Math.ceil(filtered.length / perPage);
-    const pageItems = filtered.slice((page - 1)*perPage, page*perPage);
+    const name = member ? `${member.first_name} ${member.last_name}`.trim() : '';
+    const since = memberSince(member?.join_date);
+    const rentCount = items.filter((item) => item.forRent).length;
+    const saleCount = items.filter((item) => item.forSale).length;
+
+    if (notFound) {
+        return (
+            <div className="app-page">
+                <SiteHeader />
+                <main className="app-page__inner">
+                    <EmptyState
+                        action={{ label: 'Explore listings', href: '/explore' }}
+                        description="This profile may have been removed, or the link may be wrong."
+                        title="We couldn't find this closet"
+                    />
+                </main>
+                <SiteFooter />
+            </div>
+        );
+    }
 
     return (
-        <div className="profile-page min-h-screen flex flex-col bg-white">
-            {/* Hide lister avatar/name pill on ProductCard */}
-            <style jsx global>{`
-                  .profile-page :global(.absolute.top-2.left-2) {
-                  display: none !important;
-                  }
-            `}</style>
-            <Header />
+        <div className="app-page">
+            <SiteHeader />
+            <main className="app-page__inner" style={{ display: 'grid', gap: 24 }}>
+                <section className="ui-panel profile-hero">
+                    {member ? <Avatar name={name} seed={publicId} size="xl" /> : <Skeleton height={104} rounded="full" width={104} />}
+                    <div>
+                        <p className="eyebrow" style={{ margin: '0 0 6px' }}>Closet</p>
+                        {member ? <h1 className="profile-hero__name">{name}</h1> : <Skeleton height="2rem" width={220} />}
+                        <div className="profile-hero__meta">
+                            {since ? <span><Icon name="clock" size={15} /> Member since {since}</span> : null}
+                        </div>
+                        {member?.bio ? <p className="profile-hero__bio">{member.bio}</p> : null}
+                    </div>
+                    <div className="profile-hero__actions">
+                        {isOwnProfile ? (
+                            <Link className="ui-button ui-button--ghost" href="/profile">
+                                <Icon name="edit" size={17} /> Manage my closet
+                            </Link>
+                        ) : user ? (
+                            <button
+                                className={`ui-button ${isFollowing ? 'ui-button--ghost' : 'ui-button--primary'}`}
+                                disabled={isFollowBusy || !viewerPublicId}
+                                onClick={toggleFollow}
+                                type="button"
+                            >
+                                {isFollowing ? 'Following' : <><Icon name="plus" size={17} /> Follow</>}
+                            </button>
+                        ) : (
+                            <a className="ui-button ui-button--primary" href={`/api/auth/login?returnTo=/profile/${publicId}`}>
+                                <Icon name="plus" size={17} /> Follow
+                            </a>
+                        )}
+                    </div>
+                    <div className="profile-hero__stats">
+                        <div className="profile-hero__stat"><strong>{items.length}</strong><span>Listings</span></div>
+                        <div className="profile-hero__stat"><strong>{rentCount}</strong><span>To rent</span></div>
+                        <div className="profile-hero__stat"><strong>{saleCount}</strong><span>For sale</span></div>
+                        <div className="profile-hero__stat"><strong>{followerIds.length}</strong><span>Followers</span></div>
+                    </div>
+                </section>
 
-            {/* — User Info */}
-            <div className="container mx-auto px-4 mt-16 mb-8">
-                <div className="flex items-center justify-center space-x-12">
-                {/* avatar + name */}
-                    <div className="flex items-center">
-                        <Image
-                            src={userInfo.profile_url}
-                            alt="avatar"
-                            className="w-24 h-24 rounded-full mr-6 border-4 border-white shadow-lg"
-                            height={96}
-                            unoptimized
-                            width={96}
+                <section>
+                    <div className="closet-toolbar" style={{ marginTop: 0 }}>
+                        <Tabs
+                            items={[
+                                { value: 'all', label: 'All', count: items.length },
+                                { value: 'rent', label: 'To rent', count: rentCount },
+                                { value: 'sale', label: 'For sale', count: saleCount },
+                            ]}
+                            label="Filter listings"
+                            onChange={setFilter}
+                            value={filter}
                         />
-                        <div>
-                            <h2 className="text-3xl font-semibold text-gray-800">
-                                {userInfo.first_name} {userInfo.last_name}
-                            </h2>
-                            <div className="flex items-center text-sm text-gray-600 mt-2">
-                                <span className="mr-2">Rating:</span>
-                                <div className="flex gap-1">
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                                         strokeWidth="1.5" stroke="currentColor" className="size-6">
-                                        <path strokeLinecap="round" strokeLinejoin="round"
-                                              d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563
-                                               0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204
-                                               3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0
-                                               0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982
-                                               20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0
-                                               0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518
-                                               -.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
-                                    </svg>
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                                         strokeWidth="1.5" stroke="currentColor" className="size-6">
-                                        <path strokeLinecap="round" strokeLinejoin="round"
-                                              d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563
-                                               0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204
-                                               3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0
-                                               0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982
-                                               20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0
-                                               0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518
-                                               -.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
-                                    </svg>
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                                         strokeWidth="1.5" stroke="currentColor" className="size-6">
-                                        <path strokeLinecap="round" strokeLinejoin="round"
-                                              d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563
-                                               0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204
-                                               3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0
-                                               0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982
-                                               20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0
-                                               0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518
-                                               -.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
-                                    </svg>
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                                         strokeWidth="1.5" stroke="currentColor" className="size-6">
-                                        <path strokeLinecap="round" strokeLinejoin="round"
-                                              d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563
-                                               0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204
-                                               3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0
-                                               0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982
-                                               20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0
-                                               0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518
-                                               -.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
-                                    </svg>
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                                         strokeWidth="1.5" stroke="currentColor" className="size-6">
-                                        <path strokeLinecap="round" strokeLinejoin="round"
-                                              d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563
-                                               0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204
-                                               3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0
-                                               0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982
-                                               20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0
-                                               0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518
-                                               -.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
-                                    </svg>
-                                    <span className="ml-2">{userInfo.rating.toFixed(1)} / 5</span>
+                        <label className="ui-select">
+                            <span className="ui-visually-hidden">Sort listings</span>
+                            <select onChange={(event) => setSort(event.target.value as Sort)} value={sort}>
+                                <option value="newest">Newest first</option>
+                                <option value="price-asc">Price: low to high</option>
+                                <option value="price-desc">Price: high to low</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    {isLoadingItems ? (
+                        <div aria-busy="true" className="explore-grid" role="status">
+                            <span className="ui-visually-hidden">Loading listings…</span>
+                            {Array.from({ length: 3 }, (_, index) => (
+                                <div key={index}>
+                                    <Skeleton className="closet-skeleton" height="auto" rounded="lg" />
+                                    <Skeleton height="1rem" width="65%" />
                                 </div>
-                            </div>
-
-
-                            <p className="mt-2 text-gray-600">{userInfo.bio}</p>
-                        </div>
-                    </div>
-
-                    {/* move button in closer by adding ml-6 */}
-                    <button
-                        style={{ backgroundColor: brandNavy, color: 'white' }}
-                        className="ml-6 px-4 py-2 rounded"
-                        onClick={handleFollow}
-                    >
-                        {followToggle ? 'Follow' : 'Unfollow'}
-                    </button>
-                </div>
-            </div>
-
-            {/* — Filters + Listings Grid (layout from Explore) */}
-            <div className="container mx-auto py-6 px-4 flex-1 flex gap-6">
-                {/* SIDEBAR */}
-                <aside className="w-64 space-y-6 text-black">
-                    {/* sort */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Sort by</h3>
-                        <select value={sort} onChange={e=>{setSort(e.target.value as SortOption);setPage(1);}}
-                                className="w-full border p-2 text-black">
-                            <option>Most Popular</option><option>Price: Low to High</option><option>Price: High to Low</option>
-                        </select>
-                    </div>
-
-                    {/* Audience */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Audience</h3>
-                        {genderOptions.map(g=>(
-                            <label key={g} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selGender.includes(g)}
-                                       onChange={()=>toggle(g,selGender,setGender)}/> {g}
-                            </label>
-                        ))}
-                    </div>
-
-                    {/* type */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Type</h3>
-                        {typeOptions.map(t=>(
-                            <label key={t} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selTypes.includes(t)}
-                                       onChange={()=>toggle(t,selTypes,setTypes)}/> {t}
-                            </label>
-                        ))}
-                    </div>
-
-                    {/* category */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Category</h3>
-                        {categoryOptions.map(c=>(
-                            <label key={c} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selCats.includes(c)}
-                                       onChange={()=>toggle(c,selCats,setCats)}/> {c}
-                            </label>
-                        ))}
-                    </div>
-
-                    {/* price */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Price ($)</h3>
-                        <div className="flex gap-2 items-center">
-                            <input type="number" value={priceRange[0]} onChange={e=>setPriceRange([+e.target.value,priceRange[1]])} className="border px-2 w-20"/>
-                            <span>-</span>
-                            <input type="number" value={priceRange[1]} onChange={e=>setPriceRange([priceRange[0],+e.target.value])} className="border px-2 w-20"/>
-                        </div>
-                    </div>
-
-                    {/* colours */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Colors</h3>
-                        <div className="flex flex-wrap gap-2">
-                            {colorOptions.map(c=>(
-                                <button key={c} onClick={()=>toggle(c,selColors,setColors)}
-                                        className={`w-6 h-6 rounded-full border-2 ${selColors.includes(c)?'ring-2 ring-offset-1 ring-gray-600':''}`}
-                                        style={{ backgroundColor:c }} aria-label={c}/>
                             ))}
                         </div>
-                    </div>
-
-                    {/* size */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Size</h3>
-                        <div className="flex flex-wrap gap-2">
-                            {sizeOptions.map(s=>(
-                                <button key={s} onClick={()=>toggle(s,selSizes,setSizes)}
-                                        className={`px-2 py-1 border text-xs ${selSizes.includes(s)?'bg-gray-200':''}`}>{s}</button>
-                            ))}
-                        </div>
-                    </div>
-
-                    {/* condition */}
-                    <div>
-                        <h3 className="font-semibold mb-2">Condition</h3>
-                        {conditionOptions.map(c=>(
-                            <label key={c} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selConds.includes(c)}
-                                       onChange={()=>toggle(c,selConds,setConds)}/> {c}
-                            </label>
-                        ))}
-                    </div>
-                </aside>
-
-                {/* Listings Grid */}
-                <main className="flex-1">
-                    <h2 className="text-2xl font-semibold mb-4">Shop Products</h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {pageItems.map(p => {
-                            const withoutUser: Product = {
-                                ...p,
-                                lister: {
-                                    avatarUrl: '',
-                                    display:   '',
-                                    username:  '',
-                                }
-                            };
-                            return <ProductCard key={p.id} product={withoutUser} />;
-                        })}
-                    </div>
-
-                    {/* Pagination */}
-                    {pages > 1 && (
-                        <div className="flex justify-center items-center gap-2 mt-8" style={{ color: brandNavy }}>
-                            <button
-                                onClick={()=>setPage(x=>Math.max(1,x-1))}
-                                disabled={page === 1}
-                                className="px-3 py-1 border disabled:opacity-50"
-                            >
-                                Previous
-                            </button>
-                            {[...Array(pages)].map((_,i) => (
-                                <button
-                                    key={i}
-                                    onClick={()=>setPage(i+1)}
-                                    className={`px-3 py-1 border ${page===i+1?'bg-gray-200':''}`}
-                                >
-                                    {i+1}
-                                </button>
-                            ))}
-                            <button
-                                onClick={()=>setPage(x=>Math.min(pages,x+1))}
-                                disabled={page === pages}
-                                className="px-3 py-1 border disabled:opacity-50"
-                            >
-                                Next
-                            </button>
+                    ) : visible.length === 0 ? (
+                        <EmptyState
+                            description={items.length
+                                ? 'Nothing matches this filter right now.'
+                                : `${member?.first_name || 'This member'} hasn't listed anything yet.`}
+                            title="No listings to show"
+                        />
+                    ) : (
+                        <div className="explore-grid">
+                            {visible.map((item) => <ProductCard hideLister key={item.id} product={item} />)}
                         </div>
                     )}
-                </main>
-            </div>
-
-            <Footer />
+                </section>
+            </main>
+            <SiteFooter />
         </div>
     );
 }

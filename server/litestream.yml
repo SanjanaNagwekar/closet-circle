@@ -1,0 +1,22 @@
+# Litestream continuously replicates the SQLite database to S3-compatible
+# object storage (AWS S3 or Cloudflare R2). See documentation/backups.md.
+#
+# Values come from environment variables at runtime. Litestream reads the
+# credentials from LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY
+# directly, so they are not listed here.
+dbs:
+  - path: ${DATABASE_PATH}
+    replicas:
+      - name: primary
+        type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: ${LITESTREAM_PATH}
+        # Leave LITESTREAM_ENDPOINT empty for AWS S3. For Cloudflare R2, use
+        # https://<account-id>.r2.cloudflarestorage.com and region "auto".
+        endpoint: ${LITESTREAM_ENDPOINT}
+        region: ${LITESTREAM_REGION}
+        # Push WAL changes every second; take a full snapshot daily and keep
+        # seven days of history for point-in-time restores.
+        sync-interval: 1s
+        snapshot-interval: 24h
+        retention: 168h

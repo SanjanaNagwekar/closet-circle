@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import { useUser } from '@auth0/nextjs-auth0/client';
 import { apiUrl } from '@/lib/api';
 import RentalDateModal from './RentalDateModal';
+import { useToast } from '../components/ui/Toast';
 import SiteFooter from '../components/SiteFooter';
 import SiteHeader from '../components/SiteHeader';
 import {
@@ -184,11 +185,16 @@ interface ProductCardProps {
     product: Product;
     /** start filled if true */
     initialFav?: boolean;
+    /** called after the favorite is saved, with the new state */
+    onFavoriteChange?: (favorite: boolean) => void;
+    /** hide the seller pill, for example on that seller's own profile */
+    hideLister?: boolean;
 }
 
-const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false}) => {
+const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false, onFavoriteChange, hideLister = false}) => {
     const { user } = useUser();  
     const router = useRouter(); 
+    const { showToast } = useToast();
     const [fav, setFav] = useState(initialFav);
     const [open, setOpen] = useState(false);
     const [i,   setI]     = useState(0);
@@ -235,10 +241,13 @@ const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false}) 
                 }),
             });
             const data = await response.json();
-            setFeedback(response.ok ? data.message : data.error || 'Could not add this item');
+            const message = response.ok ? data.message : data.error || 'Could not add this item';
+            setFeedback(message);
+            showToast(message, { tone: response.ok ? 'success' : 'error' });
             return response.ok;
         } catch (error) {
             setFeedback('Could not reach the server. Please try again.');
+            showToast('Could not reach the server. Please try again.', { tone: 'error' });
             return false;
         } finally {
             setIsAdding(false);
@@ -261,6 +270,7 @@ const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false}) 
             });
             if (response.ok) {
                 setFav(!fav);
+                onFavoriteChange?.(!fav);
             } else {
                 const data = await response.json();
                 setFeedback(data.error || 'Could not update this favorite');
@@ -315,6 +325,7 @@ const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false}) 
 
     return (
         <article className="marketplace-card">
+            {!hideLister && (
             <Link href={`/profile/${product.lister.username}`}
                   className="marketplace-card__seller">
                 <Image
@@ -327,6 +338,7 @@ const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false}) 
                 />
                 <span>{product.lister.display}</span>
             </Link>
+            )}
 
             {/* favourite heart */}
             <button onClick={toggleFavorite}

@@ -1,7 +1,18 @@
 const express = require('express');
 const { all, exec, get, run } = require('../database');
+const { today } = require('../dates');
+const { idSchema, validate, z } = require('../validation');
 
 const SELLER_ACTIONS = new Set(['approved', 'declined', 'completed']);
+
+const statusParams = z.object({
+    rentalId: idSchema('Invalid rental request'),
+});
+const statusBody = z.object({
+    status: z.enum(['approved', 'declined', 'completed', 'cancelled'], {
+        error: 'Invalid rental status',
+    }),
+});
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -66,7 +77,8 @@ function toPublicRental(rental) {
     return publicRental;
 }
 
-module.exports = (db, { requireUser }) => {
+// `options.now` lets tests pin the clock; production uses the real time.
+module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
     const router = express.Router();
 
     router.get('/buyer', ...requireUser, asyncRoute(async (req, res) => {
@@ -87,99 +99,125 @@ module.exports = (db, { requireUser }) => {
         res.json({ rentals: (await withImages(db, rentals)).map(toPublicRental) });
     }));
 
-    router.patch('/:rentalId/status', ...requireUser, asyncRoute(async (req, res) => {
-        const rentalId = Number(req.params.rentalId);
-        const nextStatus = String(req.body.status || '');
-        if (!Number.isInteger(rentalId)) throw httpError(400, 'Invalid rental request');
+    router.patch(
+        '/:rentalId/status',
+        ...requireUser,
+        validate({ params: statusParams, body: statusBody }),
+        asyncRoute(async (req, res) => {
+            const { rentalId } = req.params;
+            const { status: nextStatus } = req.body;
+            const todayDate = today({ now: now() });
+            let autoDeclinedCount = 0;
 
-        await exec(db, 'BEGIN IMMEDIATE;');
-        try {
-            const rental = await loadRental(db, rentalId);
-            if (!rental) throw httpError(404, 'Rental request not found');
+            await exec(db, 'BEGIN IMMEDIATE;');
+            try {
+                const rental = await loadRental(db, rentalId);
+                if (!rental) throw httpError(404, 'Rental request not found');
 
-            if (nextStatus === 'cancelled') {
-                if (rental.renter_email !== req.currentUser.email) {
-                    throw httpError(404, 'Rental request not found');
-                }
-                if (rental.status !== 'pending') {
-                    throw httpError(409, 'Only pending requests can be cancelled');
-                }
-                await run(
-                    db,
-                    `UPDATE Rental_Request
-                     SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-                     WHERE rental_id = ?`,
-                    [rentalId],
-                );
-            } else {
-                if (!SELLER_ACTIONS.has(nextStatus)) {
-                    throw httpError(400, 'Invalid rental status');
-                }
-                if (rental.seller_email !== req.currentUser.email) {
-                    throw httpError(404, 'Rental request not found');
-                }
-
-                if (nextStatus === 'completed') {
-                    if (rental.status !== 'approved') {
-                        throw httpError(409, 'Only approved rentals can be completed');
+                if (nextStatus === 'cancelled') {
+                    if (rental.renter_email !== req.currentUser.email) {
+                        throw httpError(404, 'Rental request not found');
                     }
-                    const today = new Date().toISOString().slice(0, 10);
-                    if (today < rental.start_date) {
-                        throw httpError(409, 'This rental has not started yet');
+                    if (rental.status !== 'pending') {
+                        throw httpError(409, 'Only pending requests can be cancelled');
                     }
                     await run(
                         db,
                         `UPDATE Rental_Request
-                         SET status = 'completed', completed_at = CURRENT_TIMESTAMP,
-                             updated_at = CURRENT_TIMESTAMP
+                         SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
                          WHERE rental_id = ?`,
                         [rentalId],
                     );
                 } else {
-                    if (rental.status !== 'pending') {
-                        throw httpError(409, 'This request has already been decided');
+                    if (!SELLER_ACTIONS.has(nextStatus)) {
+                        throw httpError(400, 'Invalid rental status');
+                    }
+                    if (rental.seller_email !== req.currentUser.email) {
+                        throw httpError(404, 'Rental request not found');
                     }
 
-                    if (nextStatus === 'approved') {
-                        const today = new Date().toISOString().slice(0, 10);
-                        if (rental.end_date < today) {
-                            throw httpError(409, 'These rental dates have already passed');
+                    if (nextStatus === 'completed') {
+                        if (rental.status !== 'approved') {
+                            throw httpError(409, 'Only approved rentals can be completed');
                         }
-                        const conflict = await get(
+                        if (todayDate < rental.start_date) {
+                            throw httpError(409, 'This rental has not started yet');
+                        }
+                        await run(
                             db,
-                            `SELECT rental_id
-                             FROM Rental_Request
-                             WHERE post_id = ?
-                               AND status = 'approved'
-                               AND rental_id <> ?
-                               AND start_date <= ?
-                               AND end_date >= ?
-                             LIMIT 1`,
-                            [rental.post_id, rentalId, rental.end_date, rental.start_date],
+                            `UPDATE Rental_Request
+                             SET status = 'completed', completed_at = CURRENT_TIMESTAMP,
+                                 updated_at = CURRENT_TIMESTAMP
+                             WHERE rental_id = ?`,
+                            [rentalId],
                         );
-                        if (conflict) {
-                            throw httpError(409, 'These dates conflict with an approved rental');
+                    } else {
+                        if (rental.status !== 'pending') {
+                            throw httpError(409, 'This request has already been decided');
+                        }
+
+                        if (nextStatus === 'approved') {
+                            if (rental.end_date < todayDate) {
+                                throw httpError(409, 'These rental dates have already passed');
+                            }
+                            const conflict = await get(
+                                db,
+                                `SELECT rental_id
+                                 FROM Rental_Request
+                                 WHERE post_id = ?
+                                   AND status = 'approved'
+                                   AND rental_id <> ?
+                                   AND start_date <= ?
+                                   AND end_date >= ?
+                                 LIMIT 1`,
+                                [rental.post_id, rentalId, rental.end_date, rental.start_date],
+                            );
+                            if (conflict) {
+                                throw httpError(409, 'These dates conflict with an approved rental');
+                            }
+                        }
+
+                        await run(
+                            db,
+                            `UPDATE Rental_Request
+                             SET status = ?, decision_at = CURRENT_TIMESTAMP,
+                                 updated_at = CURRENT_TIMESTAMP
+                             WHERE rental_id = ?`,
+                            [nextStatus, rentalId],
+                        );
+
+                        if (nextStatus === 'approved') {
+                            // The item can only be with one renter at a time, so
+                            // other pending requests for overlapping dates are
+                            // declined in the same transaction as the approval.
+                            const declined = await run(
+                                db,
+                                `UPDATE Rental_Request
+                                 SET status = 'declined', decision_at = CURRENT_TIMESTAMP,
+                                     updated_at = CURRENT_TIMESTAMP
+                                 WHERE post_id = ?
+                                   AND status = 'pending'
+                                   AND rental_id <> ?
+                                   AND start_date <= ?
+                                   AND end_date >= ?`,
+                                [rental.post_id, rentalId, rental.end_date, rental.start_date],
+                            );
+                            autoDeclinedCount = declined.changes;
                         }
                     }
-
-                    await run(
-                        db,
-                        `UPDATE Rental_Request
-                         SET status = ?, decision_at = CURRENT_TIMESTAMP,
-                             updated_at = CURRENT_TIMESTAMP
-                         WHERE rental_id = ?`,
-                        [nextStatus, rentalId],
-                    );
                 }
-            }
 
-            await exec(db, 'COMMIT;');
-            res.json({ rental: toPublicRental(await loadRental(db, rentalId)) });
-        } catch (error) {
-            await exec(db, 'ROLLBACK;');
-            throw error;
-        }
-    }));
+                await exec(db, 'COMMIT;');
+                res.json({
+                    rental: toPublicRental(await loadRental(db, rentalId)),
+                    autoDeclinedCount,
+                });
+            } catch (error) {
+                await exec(db, 'ROLLBACK;');
+                throw error;
+            }
+        }),
+    );
 
     return router;
 };
