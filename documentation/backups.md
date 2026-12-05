@@ -7,7 +7,7 @@ Closet Circle keeps its data in one SQLite file (`DATABASE_PATH`) and listing ph
 | **Litestream** (continuous) | The database | Every write, streamed within about a second | Any moment in the last 7 days |
 | **Snapshots** (`npm run db:backup`) | The database **and** uploaded photos | When you run it (before risky changes, or on a schedule) | The moment it ran |
 
-Litestream does not copy uploaded photos. Until photos move to object storage (roadmap Phase 8), take a snapshot regularly so that photos are backed up too.
+Litestream does not copy uploaded photos. Until photos move to object storage (planned for later), take a snapshot regularly so that photos are backed up too.
 
 ## Litestream: continuous database backups
 

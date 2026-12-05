@@ -44,3 +44,6 @@ pnpm-debug.log*
 
 # OS files
 Thumbs.db
+
+# Local implementation guide (kept out of the repo)
+documentation/roadmap.md
