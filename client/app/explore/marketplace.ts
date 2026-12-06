@@ -1,16 +1,19 @@
+import type { ListingCard, Visibility } from '@/lib/listings';
+
 export interface Lister {
   display: string;
   username: string;
-  avatarUrl: string;
 }
 
+// A listing card as the grids use it. `rentPrice` and `salePrice` are null
+// when that option is hidden from the viewer or turned off.
 export interface Product {
   id: number;
   title: string;
-  price: number;
-  forSale: boolean;
-  forRent: boolean;
-  sold?: boolean;
+  rentPrice: number | null;
+  salePrice: number | null;
+  rentVisibility: Visibility | null;
+  saleVisibility: Visibility | null;
   type: string[];
   audience: string[];
   colors: string[];
@@ -19,20 +22,7 @@ export interface Product {
   description?: string;
   images: string[];
   lister: Lister;
-}
-
-export interface MarketplacePost {
-  post_id: number;
-  title: string;
-  price: number | null;
-  sflag: number;
-  bflag: number;
-  categories?: number[];
-  size?: string;
-  item_condition: string;
-  description?: string;
-  images?: string[];
-  lister?: Partial<Lister>;
+  isOwner?: boolean;
 }
 
 export const typeOptions = ['Tops', 'Bottoms', 'Outerwear', 'Dresses', 'Shoes', 'Accessories'];
@@ -74,4 +64,27 @@ export function getUIColors(dbValues: number[] = []) {
 
 export function getUICondition(condition: string) {
   return dbConditionVals.find((item) => item.db_val === condition)?.label || 'Not listed';
+}
+
+export function toProduct(card: ListingCard): Product {
+  return {
+    id: card.post_id,
+    title: card.title,
+    rentPrice: card.rent?.price_per_day ?? null,
+    salePrice: card.sale?.price ?? null,
+    rentVisibility: card.rent?.visibility ?? null,
+    saleVisibility: card.sale?.visibility ?? null,
+    type: getUIType(card.categories),
+    audience: getUIAudience(card.categories),
+    colors: getUIColors(card.categories),
+    sizes: card.size ? [card.size] : [],
+    condition: getUICondition(card.item_condition),
+    description: card.description,
+    images: card.images || [],
+    lister: {
+      display: card.lister?.display ?? 'Unknown',
+      username: card.lister?.username ?? 'unknown-user',
+    },
+    isOwner: card.is_owner,
+  };
 }

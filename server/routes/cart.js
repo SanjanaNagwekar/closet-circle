@@ -2,6 +2,13 @@ const express = require('express');
 const { all, exec, get, run } = require('../database');
 const { calendarDaysInclusive, isCalendarDate, today } = require('../dates');
 const { calendarDateSchema, idSchema, validate, z } = require('../validation');
+const {
+    canBuy,
+    canRent,
+    canViewListing,
+    loadListingForViewer,
+    removeUnreachableCartItems,
+} = require('../access-policy');
 
 const INVALID_CART_OPTION = 'Choose a valid listing and cart option';
 const INVALID_DATES = 'Choose valid rental dates';
@@ -34,14 +41,23 @@ function httpError(statusCode, message) {
 }
 
 // `todayDate` is today's calendar date in the app timezone (see dates.js).
-function parseRentalDates(startDate, endDate, todayDate) {
+// The listing may set a longer minimum and a maximum; the app-wide minimum
+// of two days always applies.
+function parseRentalDates(startDate, endDate, todayDate, listing = {}) {
     if (!isCalendarDate(startDate) || !isCalendarDate(endDate)) {
         throw httpError(400, INVALID_DATES);
     }
     if (startDate < todayDate) throw httpError(400, 'Rental start date cannot be in the past');
     if (endDate < startDate) throw httpError(400, 'Rental end date must be on or after the start date');
-    if (calendarDaysInclusive(startDate, endDate) < MIN_RENTAL_DAYS) {
-        throw httpError(400, `Rentals are at least ${MIN_RENTAL_DAYS} days, to allow for pickup and drop-off`);
+    const days = calendarDaysInclusive(startDate, endDate);
+    const minDays = Math.max(MIN_RENTAL_DAYS, listing.min_rental_days || MIN_RENTAL_DAYS);
+    if (days < minDays) {
+        throw httpError(400, minDays === MIN_RENTAL_DAYS
+            ? `Rentals are at least ${MIN_RENTAL_DAYS} days, to allow for pickup and drop-off`
+            : `This item can be rented for at least ${minDays} days`);
+    }
+    if (listing.max_rental_days && days > listing.max_rental_days) {
+        throw httpError(400, `This item can be rented for at most ${listing.max_rental_days} days`);
     }
     return { startDate, endDate };
 }
@@ -104,17 +120,12 @@ async function cartItems(db, transactionId) {
     const items = await all(
         db,
         `SELECT P.post_id, P.owner_id, P.title, P.description, P.item_condition,
-                P.size, P.bflag, P.sflag, P.listing_status,
+                P.size, P.listing_status,
                 TL.intent, TL.rental_start_date, TL.rental_end_date,
-                COALESCE(TL.unit_price, P.price) AS price,
-                EXISTS (
-                    SELECT 1
-                    FROM Transaction_Listing PurchasedListing
-                    JOIN Transactions PurchasedTransaction USING (transaction_id)
-                    WHERE PurchasedListing.post_id = P.post_id
-                      AND PurchasedListing.intent = 'purchase'
-                      AND PurchasedTransaction.status = 'purchased'
-                ) AS sold
+                COALESCE(
+                    TL.unit_price,
+                    CASE WHEN TL.intent = 'rental' THEN P.rent_price_per_day ELSE P.sale_price END
+                ) AS price
          FROM Transaction_Listing TL
          JOIN Post P ON P.post_id = TL.post_id
          WHERE TL.transaction_id = ?
@@ -133,40 +144,25 @@ async function cartItems(db, transactionId) {
     return items;
 }
 
-function validateAvailableListing(listing, email, intent) {
-    if (!listing || listing.listing_status !== 'published') {
+// The shopper must be allowed to rent or buy the listing under the access
+// policy. Listings hidden from them get the same 404 as missing ones.
+function validateAvailableListing(listing, intent) {
+    const relation = listing?.viewer_relation;
+    if (!canViewListing(listing, relation) || (relation !== 'owner' && listing.listing_status !== 'published')) {
         throw httpError(404, 'This listing is no longer available');
     }
-    if (listing.owner_id === email) {
+    if (relation === 'owner') {
         throw httpError(400, 'You cannot add your own listing to your cart');
     }
-    if (intent === 'purchase' && listing.sflag !== 1) {
-        throw httpError(409, 'This listing is not available for purchase');
-    }
-    if (intent === 'rental' && listing.bflag !== 1) {
-        throw httpError(409, 'This listing is not available for rent');
-    }
-    if (intent === 'purchase' && listing.sold === 1) {
+    if (intent === 'purchase' && listing.sold) {
         throw httpError(409, 'This item has already been sold');
     }
-}
-
-async function loadAvailableListing(db, postId) {
-    return get(
-        db,
-        `SELECT P.*,
-                EXISTS (
-                    SELECT 1
-                    FROM Transaction_Listing TL
-                    JOIN Transactions T USING (transaction_id)
-                    WHERE TL.post_id = P.post_id
-                      AND TL.intent = 'purchase'
-                      AND T.status = 'purchased'
-                ) AS sold
-         FROM Post P
-         WHERE P.post_id = ?`,
-        [postId],
-    );
+    if (intent === 'purchase' && !canBuy(listing, relation)) {
+        throw httpError(409, 'This listing is not available for purchase');
+    }
+    if (intent === 'rental' && !canRent(listing, relation)) {
+        throw httpError(409, 'This listing is not available for rent');
+    }
 }
 
 // `options.now` lets tests pin the clock; production uses the real time.
@@ -177,8 +173,14 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
     router.get('/', ...requireUser, asyncRoute(async (req, res) => {
         const cart = await pendingCart(db, req.currentUser.email);
         const items = await cartItems(db, cart?.transaction_id);
+        // Items hidden from the shopper since they were added are not shown.
+        const visible = [];
+        for (const item of items) {
+            const listing = await loadListingForViewer(db, item.post_id, req.currentUser.email);
+            if (canViewListing(listing, listing?.viewer_relation)) visible.push(item);
+        }
         res.json({
-            cart: items.map(({ owner_id: _ownerId, ...item }) => item),
+            cart: visible.map(({ owner_id: _ownerId, ...item }) => item),
         });
     }));
 
@@ -187,13 +189,13 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
 
         await exec(db, 'BEGIN IMMEDIATE;');
         try {
-            const listing = await loadAvailableListing(db, postId);
-            validateAvailableListing(listing, req.currentUser.email, intent);
+            const listing = await loadListingForViewer(db, postId, req.currentUser.email);
+            validateAvailableListing(listing, intent);
             if (intent === 'purchase' && await hasApprovedRental(db, postId)) {
                 throw httpError(409, 'This item is currently committed to a rental');
             }
             const rentalDates = intent === 'rental'
-                ? parseRentalDates(req.body.startDate, req.body.endDate, todayDate())
+                ? parseRentalDates(req.body.startDate, req.body.endDate, todayDate(), listing)
                 : { startDate: null, endDate: null };
             if (
                 intent === 'rental'
@@ -222,7 +224,7 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
                     cart.transaction_id,
                     postId,
                     intent,
-                    listing.price,
+                    intent === 'rental' ? listing.rent_price_per_day : listing.sale_price,
                     rentalDates.startDate,
                     rentalDates.endDate,
                 ],
@@ -258,12 +260,27 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
         await exec(db, 'BEGIN IMMEDIATE;');
         try {
             const cart = await pendingCart(db, req.currentUser.email);
+            // Items the shopper can no longer rent or buy (for example a
+            // listing changed to friends only) are removed, and the shopper
+            // is asked to review the cart before paying.
+            const removedCount = await removeUnreachableCartItems(db, {
+                shopperEmail: req.currentUser.email,
+            });
+            if (removedCount > 0) {
+                await exec(db, 'COMMIT;');
+                res.status(409).json({
+                    error: 'Some items in your cart are no longer available and were removed. Review your cart and try again.',
+                    removedCount,
+                });
+                return;
+            }
             const items = await cartItems(db, cart?.transaction_id);
             if (!cart || items.length === 0) throw httpError(400, 'Your cart is empty');
             const checkoutDate = todayDate();
 
             for (const item of items) {
-                validateAvailableListing(item, req.currentUser.email, item.intent);
+                const listing = await loadListingForViewer(db, item.post_id, req.currentUser.email);
+                validateAvailableListing(listing, item.intent);
                 if (item.price === null || item.price <= 0) {
                     throw httpError(409, `${item.title} no longer has a valid price`);
                 }
@@ -275,6 +292,7 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
                         item.rental_start_date,
                         item.rental_end_date,
                         checkoutDate,
+                        listing,
                     );
                     if (await hasApprovedConflict(
                         db,

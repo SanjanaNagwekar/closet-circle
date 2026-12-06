@@ -5,16 +5,16 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useUser } from '@auth0/nextjs-auth0/client';
 import { apiUrl } from '@/lib/api';
+import { itemHref, type ListingCard, priceSummary } from '@/lib/listings';
 import SiteFooter from './components/SiteFooter';
 import SiteHeader from './components/SiteHeader';
 
 interface FeaturedProduct {
   id: number;
   title: string;
-  price: number;
+  summary: string;
   images: string[];
   forRent: boolean;
-  forSale: boolean;
 }
 
 const fallbackImages = [
@@ -135,13 +135,12 @@ export default function Home() {
       .then((response) => response.json())
       .then((data) => {
         if (!Array.isArray(data.trending)) return;
-        setFeaturedItems(data.trending.slice(0, 4).map((post: any) => ({
-          id: post.post_id,
-          title: post.title,
-          price: Number(post.price ?? 20),
-          images: post.images ?? [],
-          forSale: post.sflag === 1,
-          forRent: post.bflag === 1,
+        setFeaturedItems(data.trending.slice(0, 4).map((card: ListingCard) => ({
+          id: card.post_id,
+          title: card.title,
+          summary: priceSummary(card),
+          images: card.images ?? [],
+          forRent: card.rent !== null,
         })));
       })
       .catch(() => setFeaturedItems([]));
@@ -216,11 +215,11 @@ export default function Home() {
               {Array.from({ length: 4 }, (_, index) => {
                 const product = featuredItems[index];
                 return (
-                  <Link className="featured-card" href="/explore" key={product?.id ?? index}>
+                  <Link className="featured-card" href={product ? itemHref(product.id) : '/explore'} key={product?.id ?? index}>
                     <div className="featured-card__image"><ProductImage index={index} product={product} /></div>
                     <div className="featured-card__meta">
                       <div><h3>{product?.title || ['Everyday layers', 'Statement accessories', 'Weekend favorites', 'Wardrobe staples'][index]}</h3><p>{product?.forRent ? 'Available to rent' : 'Pre-loved find'}</p></div>
-                      {product ? <span>${product.price}</span> : null}
+                      {product?.summary ? <span>{product.summary}</span> : null}
                     </div>
                   </Link>
                 );

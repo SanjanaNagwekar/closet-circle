@@ -2,7 +2,7 @@
 //
 // Local development only. Fills a seeded database with realistic activity so
 // every page has something to show: full profiles, three extra members with
-// their own closets, follows, favorites, drafts and archived listings,
+// their own closets, friends and friend requests, favorites, drafts and archived listings,
 // completed purchases, carts with items, and rental requests in every state
 // (pending, approved and upcoming, active, return due, returned, declined,
 // cancelled). Rental dates are relative to today in APP_TIMEZONE.
@@ -167,26 +167,40 @@ async function seedActivity(db, day) {
     // purchases and rentals never collide.
     const posts = await all(
         db,
-        `SELECT post_id, owner_id, title, price, bflag, sflag FROM Post
+        `SELECT post_id, owner_id, title, sale_price, rent_price_per_day, sale_visibility, rent_visibility
+         FROM Post
          WHERE listing_status = 'published'
            AND post_id NOT IN (SELECT post_id FROM Transaction_Listing)
          ORDER BY post_id`,
     );
     const used = new Set();
+    // The price for renting (per day) or buying a post.
+    function priceFor(post, kind) {
+        return kind === 'rent' ? post.rent_price_per_day : post.sale_price;
+    }
     function takePost(owner, kind) {
-        const flag = kind === 'rent' ? 'bflag' : 'sflag';
-        let post = posts.find((candidate) => candidate.owner_id === owner && !used.has(candidate.post_id) && candidate[flag] === 1);
+        const visibility = kind === 'rent' ? 'rent_visibility' : 'sale_visibility';
+        let post = posts.find((candidate) => candidate.owner_id === owner && !used.has(candidate.post_id) && candidate[visibility] === 'public');
         if (!post) {
-            // Make another of the owner's listings available this way.
+            // Offer another of the owner's listings this way, publicly.
             post = posts.find((candidate) => candidate.owner_id === owner && !used.has(candidate.post_id));
             if (!post) throw new Error(`No listing left for ${owner}`);
-            post[flag] = 1;
+            post[visibility] = 'public';
+            const otherPrice = post.sale_price ?? post.rent_price_per_day;
+            if (kind === 'rent' && !post.rent_price_per_day) post.rent_price_per_day = Math.max(5, Math.round(otherPrice / 5));
+            if (kind === 'sell' && !post.sale_price) post.sale_price = Math.round(otherPrice * 4);
         }
         used.add(post.post_id);
         return post;
     }
     async function syncFlags(post) {
-        await run(db, `UPDATE Post SET bflag = ?, sflag = ? WHERE post_id = ?`, [post.bflag, post.sflag, post.post_id]);
+        await run(
+            db,
+            `UPDATE Post
+             SET sale_price = ?, rent_price_per_day = ?, sale_visibility = ?, rent_visibility = ?
+             WHERE post_id = ?`,
+            [post.sale_price, post.rent_price_per_day, post.sale_visibility, post.rent_visibility, post.post_id],
+        );
     }
     async function checkedOutTransaction(email, date) {
         const result = await run(
@@ -209,7 +223,7 @@ async function seedActivity(db, day) {
         await run(
             db,
             `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price) VALUES (?, ?, 'purchase', ?)`,
-            [transactionId, post.post_id, post.price],
+            [transactionId, post.post_id, priceFor(post, 'sell')],
         );
         await run(db, `UPDATE Post SET listing_status = 'archived', updated_at = ? WHERE post_id = ?`, [timestamp(addDays(day, offset)), post.post_id]);
         count('purchases');
@@ -256,7 +270,7 @@ async function seedActivity(db, day) {
             db,
             `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date)
              VALUES (?, ?, 'rental', ?, ?, ?)`,
-            [transactionId, post.post_id, post.price, start, end],
+            [transactionId, post.post_id, priceFor(post, 'rent'), start, end],
         );
         await run(
             db,
@@ -265,7 +279,7 @@ async function seedActivity(db, day) {
                 daily_rate, status, created_at, updated_at, decision_at, completed_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
-                transactionId, post.post_id, renter, owner, start, end, post.price, status,
+                transactionId, post.post_id, renter, owner, start, end, priceFor(post, 'rent'), status,
                 requested, decided || requested,
                 status === 'cancelled' ? null : decided,
                 status === 'completed' ? timestamp(addDays(end, 1), '12:00:00') : null,
@@ -285,13 +299,13 @@ async function seedActivity(db, day) {
             db,
             `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date)
              VALUES (?, ?, 'rental', ?, ?, ?)`,
-            [transactionId, contested.post_id, contested.price, start, addDays(start, length - 1)],
+            [transactionId, contested.post_id, priceFor(contested, 'rent'), start, addDays(start, length - 1)],
         );
         await run(
             db,
             `INSERT INTO Rental_Request (transaction_id, post_id, renter_email, seller_email, start_date, end_date, daily_rate, status, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-            [transactionId, contested.post_id, renter, sally, start, addDays(start, length - 1), contested.price,
+            [transactionId, contested.post_id, renter, sally, start, addDays(start, length - 1), priceFor(contested, 'rent'),
                 timestamp(addDays(day, -1)), timestamp(addDays(day, -1))],
         );
         count('rentals: pending (overlapping, for auto-decline)');
@@ -311,7 +325,7 @@ async function seedActivity(db, day) {
             db,
             `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date)
              VALUES (?, ?, ?, ?, ?, ?)`,
-            [cart.transaction_id, post.post_id, intent, post.price, start, start ? addDays(start, length - 1) : null],
+            [cart.transaction_id, post.post_id, intent, priceFor(post, intent === 'rental' ? 'rent' : 'sell'), start, start ? addDays(start, length - 1) : null],
         );
         count('cart items');
     }
@@ -332,13 +346,65 @@ async function seedActivity(db, day) {
         }
     }
 
-    // Follows: each member follows the next few members around the circle.
-    for (const [index, email] of members.entries()) {
-        for (let step = 1; step <= 4; step += 1) {
-            const other = members[(index + step * 3) % members.length];
-            if (other === email) continue;
-            const result = await run(db, `INSERT OR IGNORE INTO Friend (email, friend_id) VALUES (?, ?)`, [email, other]);
-            if (result.changes) count('follows');
+    // Friends: Maya's circle is mutual friends, with a few requests still
+    // waiting in each direction so the Friends page has every state.
+    const friendships = [
+        [maya, jordan], [maya, priya], [maya, sally], [john, maya],
+        [jordan, priya], [sally, jane], [mary, joe],
+    ];
+    for (const [sender, recipient] of friendships) {
+        const result = await run(
+            db,
+            `INSERT OR IGNORE INTO Friend_Request (sender_email, recipient_email, status, created_at, updated_at, responded_at)
+             VALUES (?, ?, 'accepted', ?, ?, ?)`,
+            [sender, recipient, timestamp(addDays(day, -50)), timestamp(addDays(day, -49)), timestamp(addDays(day, -49))],
+        );
+        if (result.changes) count('friendships');
+    }
+    const pendingRequests = [[richard, maya], [robert, maya], [maya, joe], [joe, jordan], [priya, mary]];
+    for (const [sender, recipient] of pendingRequests) {
+        const result = await run(
+            db,
+            `INSERT OR IGNORE INTO Friend_Request (sender_email, recipient_email, status, created_at, updated_at)
+             VALUES (?, ?, 'pending', ?, ?)`,
+            [sender, recipient, timestamp(addDays(day, -2)), timestamp(addDays(day, -2))],
+        );
+        if (result.changes) count('pending friend requests');
+    }
+
+    // Listings the new members show only to friends: one "rent to friends,
+    // sell publicly" and one friends-only for both, with full details.
+    for (const owner of [maya, jordan, priya]) {
+        const remaining = posts.filter((post) => post.owner_id === owner && !used.has(post.post_id));
+        const [rentToFriends, friendsOnly] = remaining;
+        if (rentToFriends) {
+            const salePrice = rentToFriends.sale_price ?? Math.round((rentToFriends.rent_price_per_day || 10) * 4);
+            const dailyRate = rentToFriends.rent_price_per_day ?? Math.max(5, Math.round(salePrice / 6));
+            await run(
+                db,
+                `UPDATE Post
+                 SET rent_visibility = 'friends', sale_visibility = 'public',
+                     rent_price_per_day = ?, sale_price = ?, retail_value = ?,
+                     deposit_amount = 20, cleaning_fee = 5, min_rental_days = 2, max_rental_days = 7, buffer_days = 1,
+                     measurements = '{"chest":38,"length":27}',
+                     fit_notes = 'I am 5''6" and usually wear a medium. Fits true to size with a little room in the shoulders.'
+                 WHERE post_id = ?`,
+                [dailyRate, salePrice, Math.round(salePrice * 2.5), rentToFriends.post_id],
+            );
+            used.add(rentToFriends.post_id);
+            count('rent-to-friends, sell-publicly listings');
+        }
+        if (friendsOnly) {
+            await run(
+                db,
+                `UPDATE Post
+                 SET rent_visibility = CASE WHEN rent_price_per_day IS NULL THEN 'off' ELSE 'friends' END,
+                     sale_visibility = CASE WHEN sale_price IS NULL THEN 'off' ELSE 'friends' END
+                 WHERE post_id = ?`,
+                [friendsOnly.post_id],
+            );
+            used.add(friendsOnly.post_id);
+            count('friends-only listings');
         }
     }
 

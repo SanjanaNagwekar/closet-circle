@@ -2,6 +2,7 @@
 
 import Image from 'next/image';
 
+import { formatMoney, itemHref, type Visibility, visibilitySummary } from '@/lib/listings';
 import ActionMenu, { type MenuAction } from '../components/ui/ActionMenu';
 import Icon from '../components/ui/Icon';
 import StatusBadge from '../components/ui/StatusBadge';
@@ -10,9 +11,10 @@ import type { ListingStatus } from './ListingEditorModal';
 export interface ClosetListing {
   id: number | string;
   title: string;
-  price: string;
-  forSale: boolean;
-  forRent: boolean;
+  salePrice: number | null;
+  rentPrice: number | null;
+  rentVisibility: Visibility;
+  saleVisibility: Visibility;
   sold?: boolean;
   images: string[];
   sizes?: string[];
@@ -43,6 +45,7 @@ export default function ClosetTile({ listing, onEdit, onPublish, onArchive, onDe
   const actions: MenuAction[] = [];
   if (!listing.sold) {
     actions.push({ label: 'Edit listing', icon: 'edit', onSelect: onEdit });
+    actions.push({ label: 'View item page', icon: 'external', onSelect: () => { window.location.href = itemHref(listing.id); } });
     if (listing.status === 'published') {
       actions.push({ label: 'Archive', icon: 'archive', onSelect: onArchive });
     } else {
@@ -54,7 +57,8 @@ export default function ClosetTile({ listing, onEdit, onPublish, onArchive, onDe
   const details = [listing.sizes?.[0], listing.condition ? CONDITION_LABELS[listing.condition] ?? listing.condition : null]
     .filter(Boolean)
     .join(' · ');
-  const price = listing.price ? Number(listing.price).toFixed(2) : null;
+  const renting = listing.rentVisibility !== 'off' && listing.rentPrice !== null;
+  const selling = listing.saleVisibility !== 'off' && listing.salePrice !== null;
 
   return (
     <article className={`closet-tile${status === 'published' ? '' : ' is-muted'}`}>
@@ -77,12 +81,15 @@ export default function ClosetTile({ listing, onEdit, onPublish, onArchive, onDe
       <div className="closet-tile__body">
         <h3 className="closet-tile__title" title={title}>{title}</h3>
         {details ? <p className="closet-tile__meta">{details}</p> : null}
-        {price && (listing.forSale || listing.forRent) ? (
+        {renting || selling ? (
           <div className="closet-tile__prices">
-            {listing.forSale ? <span className="closet-tile__price">Buy ${price}</span> : null}
-            {listing.forRent ? <span className="closet-tile__price">Rent ${price}/day</span> : null}
+            {selling ? <span className="closet-tile__price">Buy {formatMoney(listing.salePrice)}</span> : null}
+            {renting ? <span className="closet-tile__price">Rent {formatMoney(listing.rentPrice)}/day</span> : null}
           </div>
         ) : null}
+        <p className="closet-tile__visibility">
+          <Icon name="eye" size={13} /> {visibilitySummary(listing.rentVisibility, listing.saleVisibility)}
+        </p>
       </div>
     </article>
   );

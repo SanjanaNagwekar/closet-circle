@@ -2,6 +2,7 @@ const express = require('express');
 const { all, exec, get, run } = require('../database');
 const { today } = require('../dates');
 const { idSchema, validate, z } = require('../validation');
+const { audienceIncludes, relationTo } = require('../access-policy');
 
 const SELLER_ACTIONS = new Set(['approved', 'declined', 'completed']);
 
@@ -28,7 +29,7 @@ async function loadRental(db, rentalId) {
     return get(
         db,
         `SELECT Rental_Request.*, Post.title, Post.description, Post.size,
-                Post.item_condition,
+                Post.item_condition, Post.rent_visibility, Post.owner_id,
                 Renter.first_name AS renter_first_name,
                 Renter.last_name AS renter_last_name,
                 Seller.first_name AS seller_first_name,
@@ -73,7 +74,12 @@ function rentalQuery(ownerColumn) {
 // Each side of a rental sees the other by name only, never by email.
 function toPublicRental(rental) {
     if (!rental) return rental;
-    const { renter_email: _renterEmail, seller_email: _sellerEmail, ...publicRental } = rental;
+    const {
+        renter_email: _renterEmail,
+        seller_email: _sellerEmail,
+        owner_id: _ownerId,
+        ...publicRental
+    } = rental;
     return publicRental;
 }
 
@@ -159,6 +165,13 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
                         if (nextStatus === 'approved') {
                             if (rental.end_date < todayDate) {
                                 throw httpError(409, 'These rental dates have already passed');
+                            }
+                            // The renter must still be someone the rental
+                            // reaches, for example still a friend for a
+                            // friends-only rental.
+                            const renterRelation = await relationTo(db, rental.owner_id, rental.renter_email);
+                            if (!audienceIncludes(rental.rent_visibility, renterRelation)) {
+                                throw httpError(409, 'This listing is no longer offered to this renter');
                             }
                             const conflict = await get(
                                 db,

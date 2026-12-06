@@ -1,29 +1,52 @@
 'use client';
 
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
+
+import { MEASUREMENT_FIELDS, priceSummary, type Visibility, visibilitySummary } from '@/lib/listings';
+import Icon from '../components/ui/Icon';
+import Modal from '../components/ui/Modal';
+import Tabs from '../components/ui/Tabs';
 
 export type ListingStatus = 'draft' | 'published' | 'archived';
 
 export interface ListingEditorValues {
   id?: number | string;
   title: string;
-  price: string;
-  forSale: boolean;
-  forRent: boolean;
   type: string;
   audience: string;
   colors: string[];
   size: string;
   condition: string;
   description: string;
+  rentVisibility: Visibility;
+  saleVisibility: Visibility;
+  salePrice: string;
+  rentPricePerDay: string;
+  depositAmount: string;
+  cleaningFee: string;
+  minRentalDays: string;
+  maxRentalDays: string;
+  bufferDays: string;
+  saleLocalPickup: boolean;
+  saleShips: boolean;
+  retailValue: string;
+  measurements: Record<string, string>;
+  fitNotes: string;
+  prohibitedItemsConfirmed: boolean;
   existingImages: string[];
   newImages: File[];
 }
 
+export interface ListingDefaults {
+  rent_visibility: Visibility;
+  sale_visibility: Visibility;
+}
+
 interface ListingEditorModalProps {
   initialListing?: ListingEditorValues | null;
+  // Who new listings are shown to, from Settings.
+  defaults?: ListingDefaults;
   isSaving: boolean;
   open: boolean;
   onClose: () => void;
@@ -44,157 +67,141 @@ const CONDITIONS = [
   { label: 'Used – Fair', value: 'worn' },
 ];
 const ACCEPTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-
-const EMPTY_LISTING: ListingEditorValues = {
-  title: '',
-  price: '',
-  forSale: true,
-  forRent: false,
-  type: 'Tops',
-  audience: "Women's",
-  colors: [],
-  size: 'Medium',
-  condition: 'new',
-  description: '',
-  existingImages: [],
-  newImages: [],
+const VISIBILITY_TABS = [
+  { value: 'public' as const, label: 'Public' },
+  { value: 'friends' as const, label: 'Friends only' },
+  { value: 'off' as const, label: 'Off' },
+];
+const RENT_HELP: Record<Visibility, string> = {
+  public: 'Anyone nearby can see the price and request dates, and so can your friends.',
+  friends: 'Only your friends see the rental price and can request dates.',
+  off: 'Not offered for rent.',
 };
+const SALE_HELP: Record<Visibility, string> = {
+  public: 'Anyone on Closet Circle can buy it.',
+  friends: 'Only your friends see that it is for sale.',
+  off: 'Not offered for sale.',
+};
+const MIN_RENTAL_DAYS = 2;
+
+export function emptyListing(defaults?: ListingDefaults): ListingEditorValues {
+  return {
+    title: '',
+    type: 'Tops',
+    audience: "Women's",
+    colors: [],
+    size: 'Medium',
+    condition: 'new',
+    description: '',
+    rentVisibility: defaults?.rent_visibility ?? 'public',
+    saleVisibility: defaults?.sale_visibility ?? 'public',
+    salePrice: '',
+    rentPricePerDay: '',
+    depositAmount: '',
+    cleaningFee: '',
+    minRentalDays: String(MIN_RENTAL_DAYS),
+    maxRentalDays: '14',
+    bufferDays: '0',
+    saleLocalPickup: true,
+    saleShips: false,
+    retailValue: '',
+    measurements: {},
+    fitNotes: '',
+    prohibitedItemsConfirmed: false,
+    existingImages: [],
+    newImages: [],
+  };
+}
+
+function positive(value: string) {
+  return value.trim() !== '' && Number(value) > 0;
+}
 
 function validateForPublishing(listing: ListingEditorValues): Record<string, string> {
   const errors: Record<string, string> = {};
+  const renting = listing.rentVisibility !== 'off';
+  const selling = listing.saleVisibility !== 'off';
   if (!listing.title.trim()) errors.title = 'Add a title';
   if (!listing.description.trim()) errors.description = 'Add a description';
-  if (!listing.price || Number(listing.price) <= 0) errors.price = 'Enter a price greater than zero';
-  if (!listing.forSale && !listing.forRent) errors.availability = 'Choose sale, rental, or both';
   if (listing.colors.length === 0) errors.colors = 'Choose at least one color';
-  if (listing.existingImages.length + listing.newImages.length === 0) {
-    errors.images = 'Add at least one image';
+  if (listing.existingImages.length + listing.newImages.length === 0) errors.images = 'Add at least one photo';
+  if (!renting && !selling) errors.visibility = 'Offer it for rent, for sale, or both';
+  if (selling && !positive(listing.salePrice)) errors.salePrice = 'Enter a sale price';
+  if (selling && !listing.saleLocalPickup && !listing.saleShips) errors.fulfilment = 'Choose pickup, shipping, or both';
+  if (renting && !positive(listing.rentPricePerDay)) errors.rentPricePerDay = 'Enter a daily price';
+  const minDays = Number(listing.minRentalDays);
+  const maxDays = Number(listing.maxRentalDays);
+  if (renting && (!Number.isInteger(minDays) || minDays < MIN_RENTAL_DAYS)) {
+    errors.minRentalDays = `At least ${MIN_RENTAL_DAYS} days, for pickup and return`;
   }
+  if (renting && (!Number.isInteger(maxDays) || maxDays < minDays || maxDays > 60)) {
+    errors.maxRentalDays = 'Between the minimum and 60 days';
+  }
+  if (!listing.prohibitedItemsConfirmed) errors.prohibited = 'Confirm this item is allowed on Closet Circle';
   return errors;
+}
+
+function Field({ label, error, hint, children }: { label: string; error?: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <label className="ui-field">
+      {label}
+      {children}
+      {error ? <span className="ui-field__error">{error}</span> : hint ? <span className="ui-field__hint">{hint}</span> : null}
+    </label>
+  );
 }
 
 export default function ListingEditorModal({
   initialListing,
+  defaults,
   isSaving,
   open,
   onClose,
   onSave,
 }: ListingEditorModalProps) {
-  const [listing, setListing] = useState<ListingEditorValues>(EMPTY_LISTING);
+  const [listing, setListing] = useState<ListingEditorValues>(() => emptyListing(defaults));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState('');
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const isSavingRef = useRef(isSaving);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    isSavingRef.current = isSaving;
-    onCloseRef.current = onClose;
-  }, [isSaving, onClose]);
 
   useEffect(() => {
     if (!open) return;
-    setListing(initialListing ? { ...initialListing, newImages: [] } : EMPTY_LISTING);
+    setListing(initialListing ? { ...initialListing, newImages: [] } : emptyListing(defaults));
     setErrors({});
     setSubmitError('');
-  }, [initialListing, open]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const previouslyFocused = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    const previousOverflow = document.body.style.overflow;
-    const handleDialogKeys = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isSavingRef.current) {
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== 'Tab' || !dialogRef.current) return;
-
-      const focusable = Array.from(
-        dialogRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.body.style.overflow = 'hidden';
-    document.addEventListener('keydown', handleDialogKeys);
-    window.requestAnimationFrame(() => titleInputRef.current?.focus());
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener('keydown', handleDialogKeys);
-      previouslyFocused?.focus();
-    };
-  }, [open]);
+  }, [initialListing, defaults, open]);
 
   const newImagePreviews = useMemo(
     () => listing.newImages.map((file) => URL.createObjectURL(file)),
     [listing.newImages],
   );
+  useEffect(() => () => newImagePreviews.forEach((url) => URL.revokeObjectURL(url)), [newImagePreviews]);
 
-  useEffect(() => {
-    return () => {
-      newImagePreviews.forEach((previewUrl) => URL.revokeObjectURL(previewUrl));
-    };
-  }, [newImagePreviews]);
-
-  if (!open) return null;
-
-  const update = <K extends keyof ListingEditorValues>(
-    field: K,
-    value: ListingEditorValues[K],
-  ) => {
+  const update = <K extends keyof ListingEditorValues>(field: K, value: ListingEditorValues[K]) => {
     setListing((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: '' }));
   };
 
   const handleImages = (event: ChangeEvent<HTMLInputElement>) => {
-    const selectedFiles = Array.from(event.target.files || []);
-    const availableSlots = 5 - listing.existingImages.length - listing.newImages.length;
-    const invalidFile = selectedFiles.find(
-      (file) => !ACCEPTED_IMAGE_TYPES.has(file.type) || file.size > 5 * 1024 * 1024,
-    );
-
-    if (invalidFile) {
-      setErrors((current) => ({
-        ...current,
-        images: 'Images must be JPEG, PNG, or WebP files no larger than 5 MB',
-      }));
-      event.target.value = '';
-      return;
-    }
-
-    update('newImages', [...listing.newImages, ...selectedFiles.slice(0, availableSlots)]);
-    if (selectedFiles.length > availableSlots) {
-      setErrors((current) => ({
-        ...current,
-        images: 'A listing can include up to five images',
-      }));
+    const selected = Array.from(event.target.files || []);
+    const slots = 5 - listing.existingImages.length - listing.newImages.length;
+    if (selected.some((file) => !ACCEPTED_IMAGE_TYPES.has(file.type) || file.size > 5 * 1024 * 1024)) {
+      setErrors((current) => ({ ...current, images: 'Photos must be JPEG, PNG, or WebP and 5 MB or smaller' }));
+    } else {
+      update('newImages', [...listing.newImages, ...selected.slice(0, slots)]);
+      if (selected.length > slots) {
+        setErrors((current) => ({ ...current, images: 'A listing can have up to five photos' }));
+      }
     }
     event.target.value = '';
   };
 
   const submit = async (status: 'draft' | 'published') => {
     const nextErrors = status === 'published' ? validateForPublishing(listing) : {};
-    if (Object.keys(nextErrors).length > 0) {
+    if (Object.values(nextErrors).some(Boolean)) {
       setErrors(nextErrors);
+      setSubmitError('Fix the highlighted fields to publish, or save a draft for later.');
       return;
     }
-
     setSubmitError('');
     try {
       await onSave(listing, status);
@@ -203,150 +210,93 @@ export default function ListingEditorModal({
     }
   };
 
-  const previewImage = listing.existingImages[0] || newImagePreviews[0];
+  const renting = listing.rentVisibility !== 'off';
+  const selling = listing.saleVisibility !== 'off';
   const isEditing = Boolean(initialListing?.id);
+  const preview = priceSummary({
+    rent: renting && positive(listing.rentPricePerDay) ? { price_per_day: Number(listing.rentPricePerDay) } : null,
+    sale: selling && positive(listing.salePrice) ? { price: Number(listing.salePrice) } : null,
+  });
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/50 px-4 py-8"
-      onMouseDown={(event) => {
-        if (event.currentTarget === event.target && !isSaving) onClose();
-      }}
+  return (
+    <Modal
+      description="Save an unfinished draft any time. Publishing checks that everything a renter or buyer needs is filled in."
+      dismissible={!isSaving}
+      footer={(
+        <>
+          <button className="ui-button ui-button--ghost" disabled={isSaving} onClick={onClose} type="button">Cancel</button>
+          <button className="ui-button ui-button--ghost" disabled={isSaving} onClick={() => submit('draft')} type="button">Save draft</button>
+          <button className="ui-button ui-button--primary" disabled={isSaving} onClick={() => submit('published')} type="button">
+            {isSaving ? 'Saving…' : isEditing ? 'Save and publish' : 'Publish listing'}
+          </button>
+        </>
+      )}
+      onClose={onClose}
+      open={open}
+      size="lg"
+      title={isEditing ? 'Edit listing' : 'Create a listing'}
     >
-      <div
-        aria-labelledby="listing-editor-title"
-        aria-modal="true"
-        className="mx-auto grid w-full max-w-5xl gap-6 rounded-xl bg-white p-6 shadow-xl lg:grid-cols-[1fr_340px]"
-        ref={dialogRef}
-        role="dialog"
-      >
-        <form className="space-y-5" onSubmit={(event) => event.preventDefault()}>
-          <div>
-            <p className="text-sm font-medium text-[#675a5e]">Seller listing</p>
-            <h2 id="listing-editor-title" className="text-2xl font-semibold text-[#284472]">
-              {isEditing ? 'Edit listing' : 'Create a listing'}
-            </h2>
-            <p className="mt-1 text-sm text-gray-600">
-              Save an unfinished draft or preview the listing and publish it when it is ready.
-            </p>
-          </div>
-
-          <label className="block text-sm font-medium text-gray-800">
-            Title
-            <input
-              className="mt-1 w-full rounded-md border px-3 py-2"
-              maxLength={50}
-              onChange={(event) => update('title', event.target.value)}
-              placeholder="Vintage denim jacket"
-              ref={titleInputRef}
-              value={listing.title}
-            />
-            {errors.title && <span className="mt-1 block text-red-600">{errors.title}</span>}
-          </label>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="text-sm font-medium text-gray-800">
-              Price
-              <input
-                className="mt-1 w-full rounded-md border px-3 py-2"
-                min="0.01"
-                onChange={(event) => update('price', event.target.value)}
-                placeholder="25.00"
-                step="0.01"
-                type="number"
-                value={listing.price}
-              />
-              {errors.price && <span className="mt-1 block text-red-600">{errors.price}</span>}
-            </label>
-
-            <label className="text-sm font-medium text-gray-800">
-              Size
-              <select
-                className="mt-1 w-full rounded-md border px-3 py-2"
-                onChange={(event) => update('size', event.target.value)}
-                value={listing.size}
-              >
-                {SIZES.map((size) => <option key={size}>{size}</option>)}
-              </select>
-            </label>
-          </div>
-
-          <fieldset>
-            <legend className="text-sm font-medium text-gray-800">Available for</legend>
-            <div className="mt-2 flex gap-6">
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  checked={listing.forSale}
-                  onChange={(event) => update('forSale', event.target.checked)}
-                  type="checkbox"
-                />
-                Sale
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  checked={listing.forRent}
-                  onChange={(event) => update('forRent', event.target.checked)}
-                  type="checkbox"
-                />
-                Rental
-              </label>
+      <form className="listing-editor" onSubmit={(event) => event.preventDefault()}>
+        <section className="listing-editor__section">
+          <h3>Photos</h3>
+          <p>Show the actual item, including any flaws. Up to five JPEG, PNG, or WebP photos, 5 MB each.</p>
+          <input accept="image/jpeg,image/png,image/webp" aria-label="Add photos" multiple onChange={handleImages} type="file" />
+          {errors.images ? <span className="ui-field__error">{errors.images}</span> : null}
+          {listing.existingImages.length + newImagePreviews.length > 0 ? (
+            <div className="listing-editor__photos">
+              {listing.existingImages.map((url) => (
+                <div className="listing-editor__photo" key={url}>
+                  <Image alt="" height={160} src={url} unoptimized width={160} />
+                  <button aria-label="Remove photo" onClick={() => update('existingImages', listing.existingImages.filter((item) => item !== url))} type="button">×</button>
+                </div>
+              ))}
+              {newImagePreviews.map((url, index) => (
+                <div className="listing-editor__photo" key={url}>
+                  <Image alt="" height={160} src={url} unoptimized width={160} />
+                  <button aria-label="Remove photo" onClick={() => update('newImages', listing.newImages.filter((_, fileIndex) => fileIndex !== index))} type="button">×</button>
+                </div>
+              ))}
             </div>
-            {errors.availability && (
-              <span className="mt-1 block text-sm text-red-600">{errors.availability}</span>
-            )}
-          </fieldset>
+          ) : null}
+        </section>
 
-          <div className="grid gap-4 sm:grid-cols-3">
-            <label className="text-sm font-medium text-gray-800">
-              Item type
-              <select
-                className="mt-1 w-full rounded-md border px-3 py-2"
-                onChange={(event) => update('type', event.target.value)}
-                value={listing.type}
-              >
+        <section className="listing-editor__section">
+          <h3>Details</h3>
+          <Field error={errors.title} label="Title">
+            <input maxLength={50} onChange={(event) => update('title', event.target.value)} placeholder="Vintage denim jacket" value={listing.title} />
+          </Field>
+          <div className="listing-editor__grid">
+            <Field label="Item type">
+              <select onChange={(event) => update('type', event.target.value)} value={listing.type}>
                 {TYPES.map((type) => <option key={type}>{type}</option>)}
               </select>
-            </label>
-            <label className="text-sm font-medium text-gray-800">
-              Audience
-              <select
-                className="mt-1 w-full rounded-md border px-3 py-2"
-                onChange={(event) => update('audience', event.target.value)}
-                value={listing.audience}
-              >
+            </Field>
+            <Field label="Audience">
+              <select onChange={(event) => update('audience', event.target.value)} value={listing.audience}>
                 {AUDIENCES.map((audience) => <option key={audience}>{audience}</option>)}
               </select>
-            </label>
-            <label className="text-sm font-medium text-gray-800">
-              Condition
-              <select
-                className="mt-1 w-full rounded-md border px-3 py-2"
-                onChange={(event) => update('condition', event.target.value)}
-                value={listing.condition}
-              >
-                {CONDITIONS.map((condition) => (
-                  <option key={condition.value} value={condition.value}>{condition.label}</option>
-                ))}
+            </Field>
+            <Field label="Tagged size">
+              <select onChange={(event) => update('size', event.target.value)} value={listing.size}>
+                {SIZES.map((size) => <option key={size}>{size}</option>)}
               </select>
-            </label>
+            </Field>
+            <Field label="Condition">
+              <select onChange={(event) => update('condition', event.target.value)} value={listing.condition}>
+                {CONDITIONS.map((condition) => <option key={condition.value} value={condition.value}>{condition.label}</option>)}
+              </select>
+            </Field>
           </div>
-
-          <fieldset>
-            <legend className="text-sm font-medium text-gray-800">Colors</legend>
-            <div className="mt-2 flex flex-wrap gap-2">
+          <div className="ui-field">
+            Colors
+            <div className="listing-editor__colors">
               {COLORS.map((color) => {
                 const selected = listing.colors.includes(color);
                 return (
                   <button
                     aria-pressed={selected}
-                    className={`rounded-full border px-3 py-1 text-sm ${selected ? 'bg-[#284472] text-white' : 'bg-white'}`}
                     key={color}
-                    onClick={() => update(
-                      'colors',
-                      selected
-                        ? listing.colors.filter((value) => value !== color)
-                        : [...listing.colors, color],
-                    )}
+                    onClick={() => update('colors', selected ? listing.colors.filter((item) => item !== color) : [...listing.colors, color])}
                     type="button"
                   >
                     {color}
@@ -354,153 +304,138 @@ export default function ListingEditorModal({
                 );
               })}
             </div>
-            {errors.colors && <span className="mt-1 block text-sm text-red-600">{errors.colors}</span>}
-          </fieldset>
-
-          <label className="block text-sm font-medium text-gray-800">
-            Description
-            <textarea
-              className="mt-1 min-h-28 w-full rounded-md border px-3 py-2"
-              maxLength={500}
-              onChange={(event) => update('description', event.target.value)}
-              placeholder="Describe the fit, material, condition, and any details a buyer or renter should know."
-              value={listing.description}
-            />
-            <span className="mt-1 flex justify-between text-xs text-gray-500">
-              <span>{errors.description || 'Include details that help someone decide.'}</span>
-              <span>{listing.description.length}/500</span>
-            </span>
-          </label>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-800" htmlFor="listing-images">
-              Photos
-            </label>
-            <input
-              accept="image/jpeg,image/png,image/webp"
-              className="mt-1 block w-full text-sm"
-              id="listing-images"
-              multiple
-              onChange={handleImages}
-              type="file"
-            />
-            <p className="mt-1 text-xs text-gray-500">Up to five JPEG, PNG, or WebP images; 5 MB each.</p>
-            {errors.images && <p className="mt-1 text-sm text-red-600">{errors.images}</p>}
-
-            {(listing.existingImages.length > 0 || newImagePreviews.length > 0) && (
-              <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5">
-                {listing.existingImages.map((imageUrl) => (
-                  <div className="relative" key={imageUrl}>
-                    <Image
-                      alt="Existing listing"
-                      className="aspect-square w-full rounded object-cover"
-                      height={160}
-                      src={imageUrl}
-                      unoptimized
-                      width={160}
-                    />
-                    <button
-                      aria-label="Remove image"
-                      className="absolute right-1 top-1 rounded-full bg-black/70 px-2 py-1 text-xs text-white"
-                      onClick={() => update(
-                        'existingImages',
-                        listing.existingImages.filter((url) => url !== imageUrl),
-                      )}
-                      type="button"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-                {newImagePreviews.map((previewUrl, index) => (
-                  <div className="relative" key={previewUrl}>
-                    <Image
-                      alt="New listing preview"
-                      className="aspect-square w-full rounded object-cover"
-                      height={160}
-                      src={previewUrl}
-                      unoptimized
-                      width={160}
-                    />
-                    <button
-                      aria-label="Remove image"
-                      className="absolute right-1 top-1 rounded-full bg-black/70 px-2 py-1 text-xs text-white"
-                      onClick={() => update(
-                        'newImages',
-                        listing.newImages.filter((file, fileIndex) => fileIndex !== index),
-                      )}
-                      type="button"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            {errors.colors ? <span className="ui-field__error">{errors.colors}</span> : null}
           </div>
+          <Field error={errors.description} hint={`${listing.description.length}/500 · Describe the material, fit, and any flaws.`} label="Description">
+            <textarea maxLength={500} onChange={(event) => update('description', event.target.value)} value={listing.description} />
+          </Field>
+        </section>
 
-          {submitError && (
-            <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
-              {submitError}
-            </p>
-          )}
-
-          <div className="flex flex-wrap justify-end gap-3 border-t pt-4">
-            <button className="rounded-md border px-4 py-2" disabled={isSaving} onClick={onClose} type="button">
-              Cancel
-            </button>
-            <button
-              className="rounded-md border border-[#284472] px-4 py-2 text-[#284472]"
-              disabled={isSaving}
-              onClick={() => submit('draft')}
-              type="button"
-            >
-              Save draft
-            </button>
-            <button
-              className="rounded-md bg-[#284472] px-4 py-2 text-white disabled:opacity-60"
-              disabled={isSaving}
-              onClick={() => submit('published')}
-              type="button"
-            >
-              {isSaving ? 'Saving…' : isEditing ? 'Save and publish' : 'Publish listing'}
-            </button>
-          </div>
-        </form>
-
-        <aside className="rounded-lg bg-[#fdf5f3] p-4 lg:sticky lg:top-4 lg:self-start">
-          <p className="text-xs font-semibold uppercase tracking-wide text-[#675a5e]">Live preview</p>
-          <div className="mt-3 overflow-hidden rounded-lg border bg-white shadow-sm">
-            {previewImage ? (
-              <Image
-                alt="Listing preview"
-                className="aspect-square w-full object-cover"
-                height={600}
-                src={previewImage}
-                unoptimized
-                width={600}
-              />
-            ) : (
-              <div className="flex aspect-square items-center justify-center bg-gray-100 text-sm text-gray-500">
-                Add a photo to preview the listing
-              </div>
-            )}
-            <div className="space-y-2 p-4">
-              <h3 className="font-semibold text-[#284472]">{listing.title || 'Untitled listing'}</h3>
-              <p className="text-sm text-gray-600">{listing.size} · {listing.condition}</p>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {listing.forSale && <span className="rounded bg-[#675a5e] px-2 py-1 text-white">For sale</span>}
-                {listing.forRent && <span className="rounded border px-2 py-1">For rent</span>}
-              </div>
-              <p className="font-medium">{listing.price ? `$${Number(listing.price).toFixed(2)}` : 'Price not set'}</p>
-              <p className="line-clamp-4 text-sm text-gray-600">
-                {listing.description || 'Your description will appear here.'}
-              </p>
+        <section className="listing-editor__section">
+          <h3>Who can rent and buy it</h3>
+          <p>Choose separately for renting and selling. You can change this any time; accepted rentals and sales always go ahead.</p>
+          <div className="visibility-choice">
+            <div className="visibility-choice__row">
+              <strong>Rent</strong>
+              <Tabs items={VISIBILITY_TABS} label="Who can rent it" onChange={(value) => update('rentVisibility', value)} value={listing.rentVisibility} />
             </div>
+            <p className="visibility-choice__help">{RENT_HELP[listing.rentVisibility]}</p>
           </div>
-        </aside>
-      </div>
-    </div>,
-    document.body,
+          <div className="visibility-choice">
+            <div className="visibility-choice__row">
+              <strong>Sell</strong>
+              <Tabs items={VISIBILITY_TABS} label="Who can buy it" onChange={(value) => update('saleVisibility', value)} value={listing.saleVisibility} />
+            </div>
+            <p className="visibility-choice__help">{SALE_HELP[listing.saleVisibility]}</p>
+          </div>
+          <div className="visibility-summary">
+            <Icon name="eye" size={16} /> {visibilitySummary(listing.rentVisibility, listing.saleVisibility)}
+            {preview ? <span style={{ marginLeft: 'auto', fontWeight: 600 }}>{preview}</span> : null}
+          </div>
+          {errors.visibility ? <span className="ui-field__error">{errors.visibility}</span> : null}
+          {initialListing?.id ? (
+            <p className="visibility-choice__help">
+              Pending rental requests from people who can no longer see the rental are declined when you save.
+            </p>
+          ) : null}
+        </section>
+
+        {selling ? (
+          <section className="listing-editor__section">
+            <h3>Selling</h3>
+            <div className="listing-editor__grid">
+              <Field error={errors.salePrice} label="Sale price ($)">
+                <input inputMode="decimal" min="0.01" onChange={(event) => update('salePrice', event.target.value)} placeholder="45" step="0.01" type="number" value={listing.salePrice} />
+              </Field>
+            </div>
+            <label className="ui-check">
+              <input checked={listing.saleLocalPickup} onChange={(event) => update('saleLocalPickup', event.target.checked)} type="checkbox" />
+              Local pickup
+            </label>
+            <label className="ui-check">
+              <input checked={listing.saleShips} onChange={(event) => update('saleShips', event.target.checked)} type="checkbox" />
+              I can ship it
+            </label>
+            {errors.fulfilment ? <span className="ui-field__error">{errors.fulfilment}</span> : null}
+          </section>
+        ) : null}
+
+        {renting ? (
+          <section className="listing-editor__section">
+            <h3>Renting</h3>
+            <p>Rentals are local, with in-person pickup and return. Every rental is at least {MIN_RENTAL_DAYS} days.</p>
+            <div className="listing-editor__grid">
+              <Field error={errors.rentPricePerDay} label="Price per day ($)">
+                <input inputMode="decimal" min="0.01" onChange={(event) => update('rentPricePerDay', event.target.value)} placeholder="8" step="0.01" type="number" value={listing.rentPricePerDay} />
+              </Field>
+              <Field hint="Optional, refundable" label="Deposit ($)">
+                <input inputMode="decimal" min="0" onChange={(event) => update('depositAmount', event.target.value)} step="0.01" type="number" value={listing.depositAmount} />
+              </Field>
+              <Field hint="Optional, per rental" label="Cleaning fee ($)">
+                <input inputMode="decimal" min="0" onChange={(event) => update('cleaningFee', event.target.value)} step="0.01" type="number" value={listing.cleaningFee} />
+              </Field>
+            </div>
+            <div className="listing-editor__grid">
+              <Field error={errors.minRentalDays} label="Minimum days">
+                <input min={MIN_RENTAL_DAYS} onChange={(event) => update('minRentalDays', event.target.value)} step="1" type="number" value={listing.minRentalDays} />
+              </Field>
+              <Field error={errors.maxRentalDays} label="Maximum days">
+                <input max={60} min={MIN_RENTAL_DAYS} onChange={(event) => update('maxRentalDays', event.target.value)} step="1" type="number" value={listing.maxRentalDays} />
+              </Field>
+              <Field hint="Unavailable after each rental, for cleaning" label="Buffer days">
+                <input max={14} min={0} onChange={(event) => update('bufferDays', event.target.value)} step="1" type="number" value={listing.bufferDays} />
+              </Field>
+            </div>
+          </section>
+        ) : null}
+
+        <section className="listing-editor__section">
+          <h3>Size and fit</h3>
+          <p>Measurements in inches, taken flat. Add whichever apply.</p>
+          <div className="listing-editor__grid">
+            {MEASUREMENT_FIELDS.map(({ key, label }) => (
+              <Field key={key} label={label}>
+                <input
+                  inputMode="decimal"
+                  min="0"
+                  onChange={(event) => update('measurements', { ...listing.measurements, [key]: event.target.value })}
+                  step="0.1"
+                  type="number"
+                  value={listing.measurements[key] ?? ''}
+                />
+              </Field>
+            ))}
+          </div>
+          <Field hint={'For example: I\'m 5\'6", usually a medium, and it fits a little loose.'} label="Fit notes">
+            <textarea maxLength={300} onChange={(event) => update('fitNotes', event.target.value)} style={{ minHeight: 80 }} value={listing.fitNotes} />
+          </Field>
+          <div className="listing-editor__grid">
+            <Field hint="Used for price suggestions and as the most a renter can owe if it is lost" label="Retail value ($)">
+              <input inputMode="decimal" min="0" onChange={(event) => update('retailValue', event.target.value)} step="0.01" type="number" value={listing.retailValue} />
+            </Field>
+          </div>
+        </section>
+
+        <section className="listing-editor__section">
+          <h3>Listing standards</h3>
+          <details>
+            <summary className="ui-field__hint" style={{ cursor: 'pointer' }}>What can&apos;t be listed</summary>
+            <ul className="item-option__hint" style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+              <li>Counterfeit or replica items, and anything you don&apos;t have the right to sell or rent.</li>
+              <li>For rent: undergarments, swimwear, shapewear, socks, and other intimate items.</li>
+              <li>For sale: used undergarments, and swimwear without a hygienic liner.</li>
+              <li>Recalled or hazardous items, and anything that isn&apos;t clothing, shoes, or accessories.</li>
+            </ul>
+          </details>
+          <label className="ui-check">
+            <input checked={listing.prohibitedItemsConfirmed} onChange={(event) => update('prohibitedItemsConfirmed', event.target.checked)} type="checkbox" />
+            This item isn&apos;t prohibited, the photos show the actual item, and I&apos;ve described any flaws.
+          </label>
+          {errors.prohibited ? <span className="ui-field__error">{errors.prohibited}</span> : null}
+        </section>
+
+        {submitError ? <p className="listing-editor__error" role="alert">{submitError}</p> : null}
+      </form>
+    </Modal>
   );
 }

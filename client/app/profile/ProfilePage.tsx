@@ -9,28 +9,42 @@ import { apiUrl } from '@/lib/api';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import EmptyState from '../components/ui/EmptyState';
 import Icon from '../components/ui/Icon';
-import PersonCard from '../components/ui/PersonCard';
 import { Skeleton } from '../components/ui/Skeleton';
 import Tabs from '../components/ui/Tabs';
 import { useToast } from '../components/ui/Toast';
 import Avatar from '../components/ui/Avatar';
 import AccountShell from './AccountShell';
 import ClosetTile, { type ClosetListing } from './ClosetTile';
-import ListingEditorModal, { ListingEditorValues, ListingStatus } from './ListingEditorModal';
+import ListingEditorModal, {
+    emptyListing,
+    type ListingDefaults,
+    type ListingEditorValues,
+    type ListingStatus,
+} from './ListingEditorModal';
+import type { Visibility } from '@/lib/listings';
 
 interface ClosetProduct extends ClosetListing {
-    type?: string;
-    audience?: string;
-    colors?: string[];
-    description?: string;
+    editor: ListingEditorValues;
 }
 
 interface ListingRecord {
     post_id: number;
     title: string;
-    price: number | null;
-    sflag: number;
-    bflag: number;
+    sale_price: number | null;
+    rent_price_per_day: number | null;
+    retail_value: number | null;
+    deposit_amount: number | null;
+    cleaning_fee: number | null;
+    min_rental_days: number;
+    max_rental_days: number;
+    buffer_days: number;
+    rent_visibility: Visibility;
+    sale_visibility: Visibility;
+    sale_local_pickup: number;
+    sale_ships: number;
+    measurements: Record<string, number>;
+    fit_notes: string | null;
+    prohibited_items_confirmed_at: string | null;
     sold?: number;
     images: string[];
     categories: number[];
@@ -40,13 +54,9 @@ interface ListingRecord {
     listing_status: ListingStatus;
 }
 
-interface Person {
-    public_id: string;
-    first_name: string;
-    last_name: string;
+function moneyField(value: number | null) {
+    return value === null || value === undefined ? '' : String(value);
 }
-
-type Section = 'closet' | 'following' | 'followers';
 type ClosetFilter = 'all' | 'published' | 'drafts' | 'archived' | 'sold';
 
 const AUDIENCE_CATEGORIES = [
@@ -108,20 +118,35 @@ function SellIntent({ onSell }: { onSell: () => void }) {
     return null;
 }
 
-function listingEditorValues(product: ClosetProduct): ListingEditorValues {
+function listingEditorValues(record: ListingRecord): ListingEditorValues {
     return {
-        id: product.id,
-        title: product.title,
-        price: product.price,
-        forSale: product.forSale,
-        forRent: product.forRent,
-        type: product.type || 'Tops',
-        audience: product.audience || "Women's",
-        colors: product.colors || [],
-        size: product.sizes?.[0] || 'Medium',
-        condition: product.condition || 'new',
-        description: product.description || '',
-        existingImages: product.images,
+        ...emptyListing(),
+        id: record.post_id,
+        title: record.title || '',
+        type: labelsFor(record.categories, TYPE_CATEGORIES)[0] || 'Tops',
+        audience: labelsFor(record.categories, AUDIENCE_CATEGORIES)[0] || "Women's",
+        colors: labelsFor(record.categories, COLOR_CATEGORIES),
+        size: record.size || 'Medium',
+        condition: record.item_condition || 'new',
+        description: record.description || '',
+        rentVisibility: record.rent_visibility,
+        saleVisibility: record.sale_visibility,
+        salePrice: moneyField(record.sale_price),
+        rentPricePerDay: moneyField(record.rent_price_per_day),
+        depositAmount: moneyField(record.deposit_amount),
+        cleaningFee: moneyField(record.cleaning_fee),
+        minRentalDays: String(record.min_rental_days),
+        maxRentalDays: String(record.max_rental_days),
+        bufferDays: String(record.buffer_days),
+        saleLocalPickup: record.sale_local_pickup === 1,
+        saleShips: record.sale_ships === 1,
+        retailValue: moneyField(record.retail_value),
+        measurements: Object.fromEntries(
+            Object.entries(record.measurements || {}).map(([key, value]) => [key, String(value)]),
+        ),
+        fitNotes: record.fit_notes || '',
+        prohibitedItemsConfirmed: Boolean(record.prohibited_items_confirmed_at),
+        existingImages: record.images,
         newImages: [],
     };
 }
@@ -134,9 +159,9 @@ const ProfilePage: React.FC = () => {
     const [profile, setProfile] = useState({ firstName: '', lastName: '', bio: '', publicId: '', joinDate: '' });
     const [closetItems, setClosetItems] = useState<ClosetProduct[]>([]);
     const [isLoadingCloset, setIsLoadingCloset] = useState(true);
-    const [following, setFollowing] = useState<Person[]>([]);
-    const [followers, setFollowers] = useState<Person[]>([]);
-    const [section, setSection] = useState<Section>('closet');
+    const [friendCount, setFriendCount] = useState(0);
+    const [incomingCount, setIncomingCount] = useState(0);
+    const [listingDefaults, setListingDefaults] = useState<ListingDefaults | undefined>();
     const [filter, setFilter] = useState<ClosetFilter>('all');
     const [refreshKey, setRefreshKey] = useState(0);
 
@@ -170,6 +195,7 @@ const ProfilePage: React.FC = () => {
                     publicId: data.user.public_id,
                     joinDate: data.user.join_date || '',
                 });
+                setListingDefaults(data.user.listing_defaults);
             })
             .catch((error) => console.error('Error:', error));
     }, [user, isLoading, router]);
@@ -186,18 +212,16 @@ const ProfilePage: React.FC = () => {
                 setClosetItems(data.listings.map((p: ListingRecord): ClosetProduct => ({
                     id: p.post_id,
                     title: p.title,
-                    price: p.price === null ? '' : String(p.price),
-                    forSale: p.sflag === 1,
-                    forRent: p.bflag === 1,
+                    salePrice: p.sale_price,
+                    rentPrice: p.rent_price_per_day,
+                    saleVisibility: p.sale_visibility,
+                    rentVisibility: p.rent_visibility,
                     sold: p.sold === 1,
                     images: p.images,
-                    type: labelsFor(p.categories, TYPE_CATEGORIES)[0] || 'Tops',
-                    audience: labelsFor(p.categories, AUDIENCE_CATEGORIES)[0] || "Women's",
-                    colors: labelsFor(p.categories, COLOR_CATEGORIES),
                     sizes: p.size ? [p.size] : [],
                     condition: p.item_condition || 'new',
-                    description: p.description,
                     status: p.listing_status,
+                    editor: listingEditorValues(p),
                 })));
             })
             .catch((error) => showToast(error.message, { tone: 'error' }))
@@ -206,28 +230,37 @@ const ProfilePage: React.FC = () => {
 
     useEffect(() => {
         if (!user) return;
-        fetch(apiUrl('/api/profile/friends'))
+        fetch(apiUrl('/api/friends'))
             .then((response) => response.json())
-            .then((data) => setFollowing(data.friends || []))
+            .then((data) => {
+                setFriendCount(data.friends?.length ?? 0);
+                setIncomingCount(data.incoming?.length ?? 0);
+            })
             .catch(console.error);
     }, [user]);
-
-    useEffect(() => {
-        if (!profile.publicId) return;
-        fetch(apiUrl(`/api/profile/followers?user=${encodeURIComponent(profile.publicId)}`))
-            .then((response) => response.json())
-            .then((data) => setFollowers(data.followers || []))
-            .catch(console.error);
-    }, [profile.publicId]);
 
     if (isLoading || !user) return null;
 
     async function saveListing(listing: ListingEditorValues, status: 'draft' | 'published') {
         const formData = new FormData();
         formData.set('title', listing.title);
-        formData.set('price', listing.price);
-        formData.set('forSale', String(listing.forSale));
-        formData.set('forRent', String(listing.forRent));
+        formData.set('salePrice', listing.salePrice);
+        formData.set('rentPricePerDay', listing.rentPricePerDay);
+        formData.set('retailValue', listing.retailValue);
+        formData.set('depositAmount', listing.depositAmount);
+        formData.set('cleaningFee', listing.cleaningFee);
+        formData.set('minRentalDays', listing.minRentalDays);
+        formData.set('maxRentalDays', listing.maxRentalDays);
+        formData.set('bufferDays', listing.bufferDays);
+        formData.set('rentVisibility', listing.rentVisibility);
+        formData.set('saleVisibility', listing.saleVisibility);
+        formData.set('saleLocalPickup', String(listing.saleLocalPickup));
+        formData.set('saleShips', String(listing.saleShips));
+        formData.set('measurements', JSON.stringify(
+            Object.fromEntries(Object.entries(listing.measurements).filter(([, value]) => value.trim() !== '')),
+        ));
+        formData.set('fitNotes', listing.fitNotes);
+        formData.set('prohibitedItemsConfirmed', String(listing.prohibitedItemsConfirmed));
         formData.set('itemCondition', listing.condition);
         formData.set('size', listing.size);
         formData.set('description', listing.description);
@@ -247,7 +280,10 @@ const ProfilePage: React.FC = () => {
             if (!response.ok) throw new Error(result.error || 'Could not save the listing');
             setShowListingEditor(false);
             setEditingListing(null);
-            showToast(status === 'published' ? 'Listing published.' : 'Draft saved.', { tone: 'success' });
+            const declined = result.autoDeclinedCount
+                ? ` ${result.autoDeclinedCount} pending ${result.autoDeclinedCount === 1 ? 'request' : 'requests'} from people who can no longer rent it ${result.autoDeclinedCount === 1 ? 'was' : 'were'} declined.`
+                : '';
+            showToast(`${status === 'published' ? 'Listing published.' : 'Draft saved.'}${declined}`, { tone: 'success' });
             setRefreshKey((current) => current + 1);
         } finally {
             setIsSavingListing(false);
@@ -315,7 +351,7 @@ const ProfilePage: React.FC = () => {
                     </button>
                 </>
             )}
-            description="Everything you've listed, and the people in your circle."
+            description="Everything you've listed, and who can see it."
             title="My closet"
         >
             <Suspense fallback={null}>
@@ -336,27 +372,14 @@ const ProfilePage: React.FC = () => {
                 <div className="profile-hero__stats">
                     <div className="profile-hero__stat"><strong>{counts.published}</strong><span>Published</span></div>
                     <div className="profile-hero__stat"><strong>{counts.sold}</strong><span>Sold</span></div>
-                    <div className="profile-hero__stat"><strong>{followers.length}</strong><span>Followers</span></div>
-                    <div className="profile-hero__stat"><strong>{following.length}</strong><span>Following</span></div>
+                    <Link className="profile-hero__stat" href="/profile/friends"><strong>{friendCount}</strong><span>Friends</span></Link>
+                    <Link className="profile-hero__stat" href="/profile/friends"><strong>{incomingCount}</strong><span>Friend requests</span></Link>
                 </div>
             </section>
 
             <section className="ui-panel">
-                <Tabs
-                    items={[
-                        { value: 'closet', label: 'Closet', count: closetItems.length },
-                        { value: 'following', label: 'Following', count: following.length },
-                        { value: 'followers', label: 'Followers', count: followers.length },
-                    ]}
-                    label="Profile sections"
-                    onChange={setSection}
-                    value={section}
-                    variant="underline"
-                />
-
-                {section === 'closet' ? (
-                    <>
-                        <div className="closet-toolbar">
+                <>
+                        <div className="closet-toolbar" style={{ marginTop: 0 }}>
                             <Tabs
                                 items={[
                                     { value: 'all', label: 'All', count: counts.all },
@@ -394,7 +417,7 @@ const ProfilePage: React.FC = () => {
                                         onArchive={() => setListingStatus(item, 'archived')}
                                         onDelete={() => setItemToDelete(item)}
                                         onEdit={() => {
-                                            setEditingListing(listingEditorValues(item));
+                                            setEditingListing(item.editor);
                                             setShowListingEditor(true);
                                         }}
                                         onPublish={() => setListingStatus(item, 'published')}
@@ -409,32 +432,10 @@ const ProfilePage: React.FC = () => {
                             </div>
                         )}
                     </>
-                ) : (
-                    <div style={{ marginTop: 22 }}>
-                        {(section === 'following' ? following : followers).length === 0 ? (
-                            <EmptyState
-                                action={{ label: 'Explore closets', href: '/explore' }}
-                                description={section === 'following'
-                                    ? 'Follow people from their profile to keep up with their closets.'
-                                    : 'When people follow your closet, they will appear here.'}
-                                title={section === 'following' ? 'Not following anyone yet' : 'No followers yet'}
-                            />
-                        ) : (
-                            <div className="people-grid">
-                                {(section === 'following' ? following : followers).map((person) => (
-                                    <PersonCard
-                                        key={person.public_id}
-                                        name={`${person.first_name} ${person.last_name}`}
-                                        publicId={person.public_id}
-                                    />
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                )}
             </section>
 
             <ListingEditorModal
+                defaults={listingDefaults}
                 initialListing={editingListing}
                 isSaving={isSavingListing}
                 onClose={() => {

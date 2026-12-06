@@ -71,7 +71,7 @@ test.before(async () => {
         database,
         `SELECT P.post_id, P.owner_id
          FROM Post P
-         WHERE P.bflag = 1
+         WHERE P.rent_visibility = 'public'
            AND P.listing_status = 'published'
            AND NOT EXISTS (
                SELECT 1
@@ -84,7 +84,7 @@ test.before(async () => {
          ORDER BY P.post_id DESC
          LIMIT 1`,
     );
-    await run(database, `UPDATE Post SET sflag = 1 WHERE post_id = ?`, [listing.post_id]);
+    await run(database, `UPDATE Post SET sale_visibility = 'public', sale_price = 40 WHERE post_id = ?`, [listing.post_id]);
 
     const testAuth = {
         requireUser: [

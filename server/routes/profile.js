@@ -1,93 +1,24 @@
 var express = require("express");
 const { all, run } = require('../database');
-const {
-    AVAILABLE_LISTING,
-    attachImagesAndCategories,
-    findUserByPublicId,
-    listPublicPosts,
-    toLister,
-    toPublicPerson,
-} = require('../public-data');
+const { canViewListing, loadListingForViewer } = require('../access-policy');
+const { searchListings } = require('../listing-data');
+const { idSchema, validate, z } = require('../validation');
+
+const favoriteBody = z.object({ post_id: idSchema('Listing not found') });
+
+// The price recorded on an order line, or the listing's current price for
+// that intent on legacy rows without one.
+const ORDER_PRICE_SQL = `COALESCE(
+    TL.unit_price,
+    CASE WHEN TL.intent = 'rental' THEN P.rent_price_per_day ELSE P.sale_price END
+)`;
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
-function httpError(statusCode, message) {
-    const error = new Error(message);
-    error.statusCode = statusCode;
-    return error;
-}
-
-async function requireUserByPublicId(db, publicId) {
-    const user = await findUserByPublicId(db, publicId);
-    if (!user) throw httpError(404, 'User not found');
-    return user;
-}
-
 module.exports = (db, { requireUser }) => {
     var router = express.Router();
-
-    // GET published posts for a public profile
-    router.get("/posts", asyncRoute(async (req, res) => {
-        const owner = await requireUserByPublicId(db, req.query.user);
-        res.json({ posts: await listPublicPosts(db, { ownerPublicId: owner.public_id }) });
-    }));
-
-    // GET the profiles the signed-in user follows
-    router.get("/friends", ...requireUser, asyncRoute(async (req, res) => {
-        const friends = await all(
-            db,
-            `SELECT U.public_id, U.first_name, U.last_name
-             FROM Friend F
-             JOIN User U ON U.email = F.friend_id
-             WHERE F.email = ?
-             ORDER BY U.first_name, U.last_name`,
-            [req.currentUser.email],
-        );
-        res.json({ friends: friends.map(toPublicPerson) });
-    }));
-
-    // POST follow a profile
-    router.post("/add-friend", ...requireUser, asyncRoute(async (req, res) => {
-        const friend = await requireUserByPublicId(db, req.body.user);
-        if (friend.email === req.currentUser.email) {
-            throw httpError(400, 'You cannot follow yourself');
-        }
-        await run(
-            db,
-            `INSERT OR IGNORE INTO Friend (email, friend_id) VALUES (?, ?)`,
-            [req.currentUser.email, friend.email],
-        );
-        res.json({ success: true });
-    }));
-
-    // GET followers of a public profile
-    router.get("/followers", asyncRoute(async (req, res) => {
-        const profile = await requireUserByPublicId(db, req.query.user);
-        const followers = await all(
-            db,
-            `SELECT U.public_id, U.first_name, U.last_name
-             FROM Friend F
-             JOIN User U ON U.email = F.email
-             WHERE F.friend_id = ?
-             ORDER BY U.first_name, U.last_name`,
-            [profile.email],
-        );
-        res.json({ followers: followers.map(toPublicPerson) });
-    }));
-
-    // DELETE unfollow a profile
-    router.delete("/remove-friend", ...requireUser, asyncRoute(async (req, res) => {
-        const friend = await requireUserByPublicId(db, req.body.user);
-        await run(
-            db,
-            `DELETE FROM Friend WHERE email = ? AND friend_id = ?`,
-            [req.currentUser.email, friend.email],
-        );
-        res.json({ success: true, message: "Friend unfollowed" });
-    }));
-
 
     // GET the signed-in user's checked-out orders: purchases, plus rental
     // requests with their current status (pending, approved, declined,
@@ -95,8 +26,8 @@ module.exports = (db, { requireUser }) => {
     router.get("/order-history/purchased", ...requireUser, asyncRoute(async (req, res) => {
         const orders = await all(
             db,
-            `SELECT TL.transaction_id, TL.post_id, P.title, P.sflag, P.bflag,
-                    COALESCE(TL.unit_price, P.price) AS price,
+            `SELECT TL.transaction_id, TL.post_id, P.title,
+                    ${ORDER_PRICE_SQL} AS price,
                     TL.intent, TL.rental_start_date, TL.rental_end_date,
                     T.purchased_date,
                     RR.rental_id, RR.status AS rental_status
@@ -142,9 +73,7 @@ module.exports = (db, { requireUser }) => {
             SELECT
                 P.post_id,
                 P.title,
-                COALESCE(TL.unit_price, P.price) AS price,
-                P.sflag,
-                P.bflag,
+                ${ORDER_PRICE_SQL} AS price,
                 TL.intent,
                 TL.rental_start_date,
                 TL.rental_end_date,
@@ -209,87 +138,39 @@ module.exports = (db, { requireUser }) => {
     });
 
 
-        // GET wishlist/favorite items
+        // GET favorites the user can still see. A listing that has been
+        // hidden from them (for example changed to friends only) drops out.
         router.get("/wishlist", ...requireUser, asyncRoute(async (req, res) => {
-            const rows = await all(
-                db,
-                `SELECT Post.*,
-                        Lister.public_id AS lister_public_id,
-                        Lister.first_name AS lister_first_name,
-                        Lister.last_name AS lister_last_name
-                 FROM Wishlist W
-                 JOIN Post ON Post.post_id = W.post_id
-                 LEFT JOIN User Lister ON Lister.email = Post.owner_id
-                 WHERE W.email = ?
-                   AND ${AVAILABLE_LISTING}
-                 ORDER BY Post.post_id`,
-                [req.currentUser.email],
-            );
-            const wishlist = rows.map(({
-                owner_id: _ownerId,
-                lister_public_id: listerPublicId,
-                lister_first_name: firstName,
-                lister_last_name: lastName,
-                ...post
-            }) => {
-                const lister = toLister(listerPublicId, firstName, lastName);
-                return {
-                    ...post,
-                    first_name: firstName,
-                    last_name: lastName,
-                    username: lister.username,
-                    lister,
-                };
+            const { listings } = await searchListings(db, req.currentUser.email, {
+                filters: { favoritesOf: req.currentUser.email },
+                limit: 500,
             });
-            res.json({ wishlist: await attachImagesAndCategories(db, wishlist) });
+            res.json({ wishlist: listings });
         }));
 
-
-        // POST add to wishlist
-        router.post("/wishlist", ...requireUser, (req, res) => {
+        // POST add to favorites. Hidden listings get the same 404 as missing ones.
+        router.post("/wishlist", ...requireUser, validate({ body: favoriteBody }), asyncRoute(async (req, res) => {
             const email = req.currentUser.email;
-            const postId = Number(req.body.post_id);
-            const availableListing = `
-                SELECT post_id
-                FROM Post
-                WHERE post_id = ?
-                  AND owner_id <> ?
-                  AND listing_status = 'published'
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM Transaction_Listing SoldListing
-                      JOIN Transactions SoldTransaction USING (transaction_id)
-                      WHERE SoldListing.post_id = Post.post_id
-                        AND SoldListing.intent = 'purchase'
-                        AND SoldTransaction.status = 'purchased'
-                  )`;
-            db.get(availableListing, [postId, email], (findError, listing) => {
-                if (findError) {
-                    res.status(500).json({ error: 'Failed to add favorite' });
-                    return;
-                }
-                if (!listing) {
-                    res.status(409).json({ error: 'This listing cannot be added to favorites' });
-                    return;
-                }
-
-                db.run(
-                    `INSERT OR IGNORE INTO Wishlist (email, post_id) VALUES (?, ?)`,
-                    [email, postId],
-                    function onInsert(insertError) {
-                        if (insertError) {
-                            console.error(insertError.message);
-                            res.status(500).json({ error: 'Failed to add favorite' });
-                            return;
-                        }
-                        res.status(this.changes === 1 ? 201 : 200).json({
-                            success: true,
-                            message: 'Item added to favorites',
-                        });
-                    },
-                );
+            const postId = req.body.post_id;
+            const listing = await loadListingForViewer(db, postId, email);
+            if (!canViewListing(listing, listing?.viewer_relation)) {
+                res.status(404).json({ error: 'Listing not found' });
+                return;
+            }
+            if (listing.viewer_relation === 'owner') {
+                res.status(409).json({ error: 'You cannot favorite your own listing' });
+                return;
+            }
+            const result = await run(
+                db,
+                `INSERT OR IGNORE INTO Wishlist (email, post_id) VALUES (?, ?)`,
+                [email, postId],
+            );
+            res.status(result.changes === 1 ? 201 : 200).json({
+                success: true,
+                message: 'Item added to favorites',
             });
-        });
+        }));
 
         // DELETE from wishlist
         router.delete("/wishlist", ...requireUser, (req, res) => {

@@ -13,6 +13,9 @@ interface RentalDateModalProps {
   open: boolean;
   rate: number;
   title: string;
+  // The listing's rental length limits; the app-wide 2-day minimum always applies.
+  minDays?: number;
+  maxDays?: number;
 }
 
 export default function RentalDateModal({
@@ -22,7 +25,10 @@ export default function RentalDateModal({
   open,
   rate,
   title,
+  minDays: listingMinDays = MIN_RENTAL_DAYS,
+  maxDays,
 }: RentalDateModalProps) {
+  const minDays = Math.max(MIN_RENTAL_DAYS, listingMinDays);
   const [today, setToday] = useState(todayInAppTimeZone);
   const [range, setRange] = useState<DateRange>({});
 
@@ -33,7 +39,9 @@ export default function RentalDateModal({
   }, [open]);
 
   const days = range.start && range.end ? rentalDayCount(range.start, range.end) : 0;
-  const ready = days >= MIN_RENTAL_DAYS;
+  const tooLong = maxDays !== undefined && days > maxDays;
+  const ready = days >= minDays && !tooLong;
+  const limits = maxDays ? `${minDays} to ${maxDays} days` : `${minDays}-day minimum`;
 
   const submit = async () => {
     if (!ready || !range.start || !range.end) return;
@@ -77,7 +85,7 @@ export default function RentalDateModal({
 
         <DateRangeCalendar
           minDate={today}
-          minDays={MIN_RENTAL_DAYS}
+          minDays={minDays}
           onChange={setRange}
           value={range}
         />
@@ -85,7 +93,11 @@ export default function RentalDateModal({
         <div className="rental-dates__total">
           <div>
             <span>
-              {ready ? `${days} days × $${rate.toFixed(2)}` : `$${rate.toFixed(2)} per day · ${MIN_RENTAL_DAYS}-day minimum`}
+              {ready
+                ? `${days} days × $${rate.toFixed(2)}`
+                : tooLong
+                  ? `This item can be rented for at most ${maxDays} days`
+                  : `$${rate.toFixed(2)} per day · ${limits}`}
             </span>
             <strong>{ready ? `$${(days * rate).toFixed(2)}` : '—'}</strong>
           </div>

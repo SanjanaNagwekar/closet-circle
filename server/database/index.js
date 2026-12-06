@@ -61,7 +61,9 @@ function closeDatabase(db) {
     });
 }
 
-async function applyMigrations(db) {
+// `upTo` (a migration file name) stops after that migration. Tests use it
+// to build an older schema, add legacy rows, and then run the rest.
+async function applyMigrations(db, { upTo } = {}) {
     await exec(db, `
         CREATE TABLE IF NOT EXISTS schema_migrations (
             migration_id TEXT PRIMARY KEY,
@@ -71,6 +73,7 @@ async function applyMigrations(db) {
 
     const migrationFiles = fs.readdirSync(MIGRATIONS_PATH)
         .filter((fileName) => fileName.endsWith('.sql'))
+        .filter((fileName) => !upTo || fileName <= upTo)
         .sort();
 
     for (const fileName of migrationFiles) {

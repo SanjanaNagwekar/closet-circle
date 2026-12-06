@@ -1,856 +1,327 @@
 'use client';
 
-import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { createPortal } from 'react-dom';
-import Link from 'next/link';
-import Image from 'next/image';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useUser } from '@auth0/nextjs-auth0/client';
+
 import { apiUrl } from '@/lib/api';
-import RentalDateModal from './RentalDateModal';
-import { useToast } from '../components/ui/Toast';
+import type { ListingPage } from '@/lib/listings';
 import SiteFooter from '../components/SiteFooter';
 import SiteHeader from '../components/SiteHeader';
+import EmptyState from '../components/ui/EmptyState';
+import { Skeleton } from '../components/ui/Skeleton';
+import ProductCard from './ProductCard';
 import {
-    audienceMap,
-    categoryOptions,
-    colorOptions,
-    colorsMap,
-    conditionOptions,
-    dbConditionVals,
-    genderOptions,
-    getUIAudience,
-    getUIColors,
-    getUICondition,
-    getUIType,
-    type MarketplacePost,
-    type Product,
-    sizeOptions,
-    typeOptions,
-    typesMap,
+  audienceMap,
+  categoryOptions,
+  colorOptions,
+  colorsMap,
+  conditionOptions,
+  dbConditionVals,
+  genderOptions,
+  type Product,
+  sizeOptions,
+  toProduct,
+  typeOptions,
+  typesMap,
 } from './marketplace';
 
-/* ============================================
-   BRAND COLORS
-============================================ */
-const brandNavy = '#284472';
-const brandLightPink = "#fdf5f3";
-const brandBrown = "#675a5e";
+const PAGE_SIZE = 12;
+const SORTS = [
+  { value: 'newest', label: 'Newest' },
+  { value: 'popular', label: 'Most popular' },
+  { value: 'price_asc', label: 'Price: low to high' },
+  { value: 'price_desc', label: 'Price: high to low' },
+] as const;
+type Sort = (typeof SORTS)[number]['value'];
 
-/* helper to create avatar url */
-const avatar = (name: string) =>
-    `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&size=64&background=DDDDDD&color=000`;
-
-/* ============================================
-   HEADER
-============================================ */
-const LegacyHeader: React.FC = () => {
-    const { user } = useUser();
-    const [menuOpen, setMenuOpen] = useState(false);
-    const dropRef                 = useRef<HTMLDivElement|null>(null);
-
-    /* click-away for profile drop-down */
-    useEffect(() => {
-        const cb = (e: MouseEvent) => {
-            if (dropRef.current && !dropRef.current.contains(e.target as Node)) setMenuOpen(false);
-        };
-        if (menuOpen) document.addEventListener('mousedown', cb);
-        return () => document.removeEventListener('mousedown', cb);
-    }, [menuOpen]);
-
-    return (
-        <header className="flex justify-between items-center p-4 border-b shadow-md bg-white relative z-30">
-            {/* left nav */}
-            <nav className="flex gap-5 items-center ml-4">
-                <Link href="/about"   className="text-xl font-medium tracking-wide text-gray-700">About</Link>
-                <Link href="/explore" className="text-xl font-medium tracking-wide text-gray-700">Explore</Link>
-            </nav>
-
-            {/* centre logo */}
-            <div className="flex-grow flex justify-center">
-                <Link href="/">
-                    <Image
-                        alt="Closet Circle"
-                        className="w-[200px] h-auto"
-                        height={80}
-                        priority
-                        src="https://cdn.builder.io/api/v1/image/assets/TEMP/cbcbc59fadb92cbfa94f7a46414d883263e97dc4"
-                        unoptimized
-                        width={200}
-                    />
-                </Link>
-            </div>
-
-            {/* right-side buttons */}
-            <div className="flex gap-4 items-center mr-4">
-                {/* shopping cart (only visible when logged in) */}
-                {user && (
-                    <Link href="/cart">
-                        <button className="p-2" style={{ color: brandNavy }} aria-label='Shopping Cart'>
-                            <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                fill="none"
-                                viewBox="0 0 24 24"
-                                strokeWidth="1.5"
-                                stroke="currentColor"
-                                className="w-6 h-6"
-                            >
-                                <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-1.5 6h11L17 13M9 21a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm8 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"
-                                />
-                            </svg>
-                        </button>
-                    </Link>
-                )}
-                
-                {/* favourites stays visible for everyone */}
-                <Link href="/favorites">
-                    <button className="p-2" style={{ color: brandNavy }} aria-label="Favourites">
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                             strokeWidth="1.5" stroke="currentColor" className="w-6 h-6">
-                            <path strokeLinecap="round" strokeLinejoin="round"
-                                  d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12Z"/>
-                        </svg>
-                    </button>
-                </Link>
-
-                {/* ——— conditional area ——— */}
-                {!user ? (
-                    /* ------------- logged-OUT ------------- */
-                    <div className="flex gap-2.5">
-                        <a href="/api/auth/login"
-                           style={{ backgroundColor: brandLightPink, color: brandNavy }}
-                           className="px-4 py-2 text-sm font-semibold rounded">
-                            Log In
-                        </a>
-                        <a href="/api/auth/login?screen_hint=signup"
-                           style={{ backgroundColor: brandLightPink, color: brandBrown }}
-                           className="px-4 py-2 text-sm font-semibold rounded">
-                            Sign Up
-                        </a>
-                    </div>
-                ) : (
-                    /* ------------- logged-IN -------------- */
-                    <div className="relative" ref={dropRef}>
-                        <button onClick={()=>setMenuOpen(!menuOpen)}
-                                className="p-2 flex items-center gap-1" style={{ color: brandNavy }}>
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
-                                 strokeWidth="1.5" stroke="currentColor" className="w-6 h-6">
-                                <path strokeLinecap="round" strokeLinejoin="round"
-                                      d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"/>
-                            </svg>
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"
-                                 fill="currentColor" className="w-4 h-4">
-                                <path fillRule="evenodd"
-                                      d="M5.23 7.21a.75.75 0 011.06.02L10 10.94l3.71-3.71a.75.75 0 011.08 1.04l-4.25 4.25a.75.75 0 01-1.08 0L5.25 8.27a.75.75 0 01-.02-1.06z"
-                                      clipRule="evenodd"/>
-                            </svg>
-                        </button>
-
-                        {menuOpen && (
-                            <div className="absolute right-0 mt-2 w-40 bg-white border rounded-md shadow-lg py-1 text-sm">
-
-                                <Link href="/profile"
-                                      className="block px-4 py-2 hover:bg-gray-100"
-                                      style={{ color: brandNavy }}
-                                      onClick={()=>setMenuOpen(false)}>
-                                    View Profile
-                                </Link>
-                                <Link href="/profile/rentals"
-                                      className="block px-4 py-2 hover:bg-gray-100"
-                                      style={{ color: brandNavy }}
-                                      onClick={()=>setMenuOpen(false)}>
-                                    Rental Dashboard
-                                </Link>
-                                <a href="/api/auth/logout"
-                                   className="block px-4 py-2 hover:bg-gray-100"
-                                   style={{ color: brandNavy }}>
-                                    Logout
-                                </a>
-                            </div>
-                        )}
-                    </div>
-                )}
-            </div>
-        </header>
-    );
-};
-
-/* -------------------------------------------
-   PRODUCT CARD
-------------------------------------------- */
-interface ProductCardProps {
-    product: Product;
-    /** start filled if true */
-    initialFav?: boolean;
-    /** called after the favorite is saved, with the new state */
-    onFavoriteChange?: (favorite: boolean) => void;
-    /** hide the seller pill, for example on that seller's own profile */
-    hideLister?: boolean;
+function idsFor(labels: string[], map: { label: string; db_val: number | string }[]) {
+  return map.filter((item) => labels.includes(item.label)).map((item) => item.db_val).join(',');
 }
 
-const ProductCard: React.FC<ProductCardProps> = ({product, initialFav = false, onFavoriteChange, hideLister = false}) => {
-    const { user } = useUser();  
-    const router = useRouter(); 
-    const { showToast } = useToast();
-    const [fav, setFav] = useState(initialFav);
-    const [open, setOpen] = useState(false);
-    const [i,   setI]     = useState(0);
-    const [isAdding, setIsAdding] = useState(false);
-    const [isUpdatingFavorite, setIsUpdatingFavorite] = useState(false);
-    const [rentalModalOpen, setRentalModalOpen] = useState(false);
-    const [feedback, setFeedback] = useState('');
-    const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-    const dialogRef = useRef<HTMLElement | null>(null);
-    const quickViewTriggerRef = useRef<HTMLButtonElement | null>(null);
+// Page numbers to show: the first, the last, and two either side of the
+// current page, with gaps marked by null.
+function pageWindow(page: number, totalPages: number) {
+  const pages = new Set([1, totalPages]);
+  for (let offset = -2; offset <= 2; offset += 1) {
+    const candidate = page + offset;
+    if (candidate >= 1 && candidate <= totalPages) pages.add(candidate);
+  }
+  const sorted = Array.from(pages).sort((a, b) => a - b);
+  return sorted.flatMap((value, index) => (index > 0 && value - sorted[index - 1] > 1 ? [null, value] : [value]));
+}
 
-    useEffect(() => {
-        setFav(initialFav);
-    }, [initialFav]);
+// Explore: filtering, search, and pagination happen on the server, after
+// visibility is applied, so the browser only downloads one page at a time.
+export default function ExplorePage() {
+  const { user } = useUser();
+  const [wishlistIds, setWishlistIds] = useState<number[]>([]);
+  const [result, setResult] = useState<{ items: Product[]; total: number; totalPages: number } | null>(null);
+  const [loadError, setLoadError] = useState('');
 
-    const closeQuickView = React.useCallback(() => {
-        setOpen(false);
-        window.requestAnimationFrame(() => quickViewTriggerRef.current?.focus());
-    }, []);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [selTypes, setTypes] = useState<string[]>([]);
+  const [selCats, setCats] = useState<string[]>([]);
+  const [selConds, setConds] = useState<string[]>([]);
+  const [selSizes, setSizes] = useState<string[]>([]);
+  const [selColors, setColors] = useState<string[]>([]);
+  const [selGender, setGender] = useState<string[]>([]);
+  const [priceInput, setPrice] = useState<[string, string]>(['', '']);
+  const [sort, setSort] = useState<Sort>('newest');
+  const [page, setPage] = useState(1);
 
-    const addToCart = async (
-        intent: 'purchase' | 'rental',
-        startDate?: string,
-        endDate?: string,
-    ) => {
-        if (!user) {
-            router.push('/api/auth/login');
-            return false;
-        }
+  // Search after the visitor stops typing.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
-        setIsAdding(true);
-        setFeedback('');
-        try {
-            const response = await fetch(apiUrl('/api/profile/cart/items'), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    postId: product.id,
-                    intent,
-                    startDate,
-                    endDate,
-                }),
-            });
-            const data = await response.json();
-            const message = response.ok ? data.message : data.error || 'Could not add this item';
-            setFeedback(message);
-            showToast(message, { tone: response.ok ? 'success' : 'error' });
-            return response.ok;
-        } catch (error) {
-            setFeedback('Could not reach the server. Please try again.');
-            showToast('Could not reach the server. Please try again.', { tone: 'error' });
-            return false;
-        } finally {
-            setIsAdding(false);
-        }
-    };
+  const query = useMemo(() => {
+    const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sort });
+    if (search) params.set('q', search);
+    const wantsRent = selCats.includes('For Rent');
+    const wantsSale = selCats.includes('For Sale');
+    if (wantsRent !== wantsSale) params.set('option', wantsRent ? 'rent' : 'sale');
+    const filters: [string, string][] = [
+      ['audience', idsFor(selGender, audienceMap)],
+      ['types', idsFor(selTypes, typesMap)],
+      ['colors', idsFor(selColors, colorsMap)],
+      ['conditions', idsFor(selConds, dbConditionVals)],
+      ['sizes', selSizes.join(',')],
+      ['minPrice', priceInput[0]],
+      ['maxPrice', priceInput[1]],
+    ];
+    for (const [key, value] of filters) if (value) params.set(key, value);
+    return params.toString();
+  }, [page, sort, search, selCats, selGender, selTypes, selColors, selConds, selSizes, priceInput]);
 
-    const toggleFavorite = async () => {
-        if (!user) {
-            router.push('/api/auth/login');
-            return;
-        }
+  useEffect(() => {
+    if (!user) return;
+    fetch(apiUrl('/api/profile/wishlist'))
+      .then((response) => response.json())
+      .then((data) => setWishlistIds(Array.isArray(data.wishlist)
+        ? data.wishlist.map((item: { post_id: number }) => item.post_id)
+        : []))
+      .catch(() => setWishlistIds([]));
+  }, [user]);
 
-        setIsUpdatingFavorite(true);
-        setFeedback('');
-        try {
-            const response = await fetch(apiUrl('/api/profile/wishlist'), {
-                method: fav ? 'DELETE' : 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ post_id: product.id }),
-            });
-            if (response.ok) {
-                setFav(!fav);
-                onFavoriteChange?.(!fav);
-            } else {
-                const data = await response.json();
-                setFeedback(data.error || 'Could not update this favorite');
-            }
-        } catch (error) {
-            setFeedback('Could not reach the server. Please try again.');
-        } finally {
-            setIsUpdatingFavorite(false);
-        }
-    };
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoadError('');
+    fetch(apiUrl(`/api/listings?${query}`), { signal: controller.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load listings');
+        return data as ListingPage;
+      })
+      .then((data) => setResult({
+        items: data.listings.map(toProduct),
+        total: data.total,
+        totalPages: data.totalPages,
+      }))
+      .catch((error) => {
+        if (error.name !== 'AbortError') setLoadError(error.message);
+      });
+    return () => controller.abort();
+  }, [query]);
 
-    useEffect(() => {
-        if (!open) return;
-        const previousOverflow = document.body.style.overflow;
-        const handleDialogKeys = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                closeQuickView();
-                return;
-            }
-            if (event.key !== 'Tab' || !dialogRef.current) return;
+  const toggle = (value: string, list: string[], set: React.Dispatch<React.SetStateAction<string[]>>) => {
+    set(list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
+    setPage(1);
+  };
 
-            const focusable = Array.from(
-                dialogRef.current.querySelectorAll<HTMLElement>(
-                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-                ),
-            );
-            if (focusable.length === 0) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-                event.preventDefault();
-                last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
-            }
-        };
-        document.body.style.overflow = 'hidden';
-        document.addEventListener('keydown', handleDialogKeys);
-        closeButtonRef.current?.focus();
-        return () => {
-            document.body.style.overflow = previousOverflow;
-            document.removeEventListener('keydown', handleDialogKeys);
-        };
-    }, [closeQuickView, open]);
+  const handlePriceChange = (index: 0 | 1, value: string) => {
+    if (!/^\d*$/.test(value)) return;
+    setPrice(index === 0 ? [value, priceInput[1]] : [priceInput[0], value]);
+    setPage(1);
+  };
 
-    const imgs      = product.images ?? [];
-    const imgCount  = imgs.length;
-    const nextImg   = () => setI((i+1)%imgCount);
-    const prevImg   = () => setI((i-1+imgCount)%imgCount);
-    const unavailable = (!product.forSale && !product.forRent) || product.sold;
+  const clearAll = () => {
+    setTypes([]); setCats([]); setConds([]); setSizes([]); setColors([]); setGender([]);
+    setPrice(['', '']); setSearchInput(''); setSearch(''); setPage(1);
+  };
 
-    return (
-        <article className="marketplace-card">
-            {!hideLister && (
-            <Link href={`/profile/${product.lister.username}`}
-                  className="marketplace-card__seller">
-                <Image
-                    alt={product.lister.display}
-                    className="w-5 h-5 rounded-full"
-                    height={20}
-                    src={product.lister.avatarUrl}
-                    unoptimized
-                    width={20}
-                />
-                <span>{product.lister.display}</span>
-            </Link>
-            )}
+  const totalPages = result?.totalPages ?? 1;
+  const goToPage = (next: number) => {
+    setPage(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-            {/* favourite heart */}
-            <button onClick={toggleFavorite}
-                    aria-label={fav ? `Remove ${product.title} from favorites` : `Add ${product.title} to favorites`}
-                    className="marketplace-card__favorite"
-                    disabled={isUpdatingFavorite}
-                    style={{ color: brandNavy }}>
-                <svg width="18" height="18" viewBox="0 0 24 24"
-                     fill={fav ? 'currentColor' : 'none'}
-                     stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78
-                   7.78l1.06 1.06L12 21.23l7.78-7.78
-                   1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
-                </svg>
-            </button>
+  return (
+    <div className="min-h-screen flex flex-col bg-white">
+      <SiteHeader />
 
-            {/* image section */}
-            {imgCount ? (
-                <div className="marketplace-card__media">
-                    <Image
-                        alt={product.title}
-                        className="marketplace-card__image"
-                        height={600}
-                        src={imgs[i]}
-                        unoptimized
-                        width={600}
-                    />
-                    {imgCount > 1 && (
-                        <>
-                            <button onClick={prevImg}
-                                    className="absolute left-1 top-1/2 -translate-y-1/2
-                                 bg-black/70 text-white rounded-full p-1"
-                                    aria-label="Prev">
-                                <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                                    <path fillRule="evenodd"
-                                          d="M12.293 4.293a1 1 0 010 1.414L8.414 10l3.879 4.293a1 1 0
-                           11-1.586 1.414l-4.5-5a1 1 0 010-1.414l4.5-5a1 1 0
-                           011.586 0z" clipRule="evenodd"/>
-                                </svg>
-                            </button>
-                            <button onClick={nextImg}
-                                    className="absolute right-1 top-1/2 -translate-y-1/2
-                                 bg-black/70 text-white rounded-full p-1"
-                                    aria-label="Next">
-                                <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                                    <path fillRule="evenodd"
-                                          d="M7.707 4.293a1 1 0 000 1.414L11.586 10l-3.879
-                           4.293a1 1 0 001.586 1.414l4.5-5a1 1 0
-                           000-1.414l-4.5-5a1 1 0 00-1.586 0z" clipRule="evenodd"/>
-                                </svg>
-                            </button>
-                        </>
-                    )}
-                    <button
-                        className="marketplace-card__quick-view"
-                        onClick={(event) => {
-                            quickViewTriggerRef.current = event.currentTarget;
-                            setOpen(true);
-                        }}
-                        type="button"
-                    >
-                        Quick view <span aria-hidden="true">↗</span>
-                    </button>
-                </div>
-            ) : (
-                <div className="marketplace-card__media">
-                    <div className="marketplace-card__placeholder" />
-                    <button
-                        className="marketplace-card__quick-view"
-                        onClick={(event) => {
-                            quickViewTriggerRef.current = event.currentTarget;
-                            setOpen(true);
-                        }}
-                        type="button"
-                    >
-                        Quick view <span aria-hidden="true">↗</span>
-                    </button>
-                </div>
-            )}
-            {/* title + toggle */}
-            <div className="marketplace-card__body">
-                <div className="marketplace-card__title-row">
-                    <div>
-                      <h3>{product.title}</h3>
-                      <p>{[product.condition, product.sizes?.[0]].filter(Boolean).join(' · ') || 'Pre-loved piece'}</p>
-                    </div>
-                    <span className="marketplace-card__price">${product.price}</span>
-                </div>
-
-                {/* CTAs */}
-                <div className="marketplace-card__actions">
-                    {unavailable
-                        ? <div className="marketplace-card__unavailable">Unavailable</div>
-                        : <>
-                            {product.forSale &&
-                                <button className="marketplace-card__buy"
-                                disabled={isAdding}
-                                onClick={() => addToCart('purchase')}>
-                                    Buy
-                                </button>}
-                            {product.forRent &&
-                                <button className="marketplace-card__rent"
-                                disabled={isAdding}
-                                onClick={() => {
-                                    if (!user) {
-                                        router.push('/api/auth/login');
-                                        return;
-                                    }
-                                    setRentalModalOpen(true);
-                                }}>
-                                    Rent · ${product.price}/day
-                                </button>}
-                        </>}
-                </div>
-                {feedback && <p className="mt-2 text-xs text-[#675a5e]" role="status">{feedback}</p>}
-            </div>
-
-            {open && typeof document !== 'undefined' ? createPortal(
-                <div
-                    className="quick-view"
-                    onMouseDown={(event) => {
-                        if (event.currentTarget === event.target) closeQuickView();
-                    }}
-                >
-                    <section
-                        aria-labelledby={`quick-view-title-${product.id}`}
-                        aria-modal="true"
-                        className="quick-view__dialog"
-                        ref={dialogRef}
-                        role="dialog"
-                    >
-                        <button
-                            aria-label="Close quick view"
-                            className="quick-view__close"
-                            onClick={closeQuickView}
-                            ref={closeButtonRef}
-                            type="button"
-                        >
-                            <span aria-hidden="true">×</span>
-                        </button>
-
-                        <div className="quick-view__media">
-                            {imgCount ? (
-                                <Image
-                                    alt={product.title}
-                                    className="quick-view__image"
-                                    height={900}
-                                    src={imgs[i]}
-                                    unoptimized
-                                    width={760}
-                                />
-                            ) : <div className="quick-view__placeholder">No image available</div>}
-                            {imgCount > 1 ? (
-                                <div className="quick-view__gallery-controls">
-                                    <button aria-label="Previous image" onClick={prevImg} type="button">←</button>
-                                    <span>{i + 1} / {imgCount}</span>
-                                    <button aria-label="Next image" onClick={nextImg} type="button">→</button>
-                                </div>
-                            ) : null}
-                        </div>
-
-                        <div className="quick-view__content">
-                            <p className="quick-view__eyebrow">Quick view</p>
-                            <h2 id={`quick-view-title-${product.id}`}>{product.title}</h2>
-                            <p className="quick-view__price">${product.price}{product.forRent ? <span> / day to rent</span> : null}</p>
-
-                            <Link className="quick-view__seller" href={`/profile/${product.lister.username}`}>
-                                <Image alt="" height={32} src={product.lister.avatarUrl} unoptimized width={32} />
-                                <span>Listed by <strong>{product.lister.display}</strong></span>
-                            </Link>
-
-                            <div className="quick-view__facts">
-                                <div><span>Size</span><strong>{product.sizes.join(', ') || 'Not listed'}</strong></div>
-                                <div><span>Condition</span><strong>{product.condition || 'Not listed'}</strong></div>
-                                <div><span>Color</span><strong>{product.colors.join(', ') || 'Not listed'}</strong></div>
-                                <div><span>Available</span><strong>{[product.forSale && 'Buy', product.forRent && 'Rent'].filter(Boolean).join(' · ')}</strong></div>
-                            </div>
-
-                            <div className="quick-view__description">
-                                <h3>About this piece</h3>
-                                <p>{product.description || 'The seller has not added a description for this piece yet.'}</p>
-                            </div>
-
-                            <div className="quick-view__actions">
-                                {unavailable ? <div className="marketplace-card__unavailable">Unavailable</div> : (
-                                    <>
-                                        {product.forSale ? (
-                                            <button disabled={isAdding} onClick={() => addToCart('purchase')} type="button">Buy for ${product.price}</button>
-                                        ) : null}
-                                        {product.forRent ? (
-                                            <button
-                                                className="quick-view__rent"
-                                                disabled={isAdding}
-                                                onClick={() => {
-                                                    if (!user) {
-                                                        router.push('/api/auth/login');
-                                                        return;
-                                                    }
-                                                    setOpen(false);
-                                                    setRentalModalOpen(true);
-                                                }}
-                                                type="button"
-                                            >
-                                                Choose rental dates
-                                            </button>
-                                        ) : null}
-                                    </>
-                                )}
-                            </div>
-                            {feedback ? <p className="quick-view__feedback" role="status">{feedback}</p> : null}
-                        </div>
-                    </section>
-                </div>,
-                document.body,
-            ) : null}
-            <RentalDateModal
-                isSaving={isAdding}
-                onClose={() => setRentalModalOpen(false)}
-                onConfirm={(startDate, endDate) => addToCart('rental', startDate, endDate)}
-                open={rentalModalOpen}
-                rate={product.price}
-                title={product.title}
-            />
-        </article>
-    );
-};
-
-const Footer = SiteFooter;
-
-/* ============================================
-   EXPLORE PAGE
-============================================ */
-
-const ExplorePage: React.FC = () => {
-    /* state */
-    const [explorePageItems, setExplorePageItems] = useState<Product[]>([]);
-    const { user } = useUser();
-    const [wishlistIds, setWishlistIds] = useState<number[]>([]);
-    
-    const [selTypes,  setTypes]  = useState<string[]>([]);
-    const [selCats,   setCats]   = useState<string[]>([]);
-    const [selConds,  setConds]  = useState<string[]>([]);
-    const [selSizes,  setSizes]  = useState<string[]>([]);
-    const [selColors, setColors] = useState<string[]>([]);
-    const [selGender, setGender] = useState<string[]>([]);
-    const [priceInput, setPrice] = useState<[string, string]>(['0','80']);
-    const [sort,      setSort]   = useState('Most Popular');
-    const [page,      setPage]   = useState(1);
-    const perPage = 9;
-    const price = useMemo(
-        () => [
-            priceInput[0] === '' ? 0 : Number(priceInput[0]),
-            priceInput[1] === '' ? 0 : Number(priceInput[1]),
-        ],
-        [priceInput],
-    );
-
-    // Fetch wishlist items for user
-    useEffect(() => {
-        if (!user) return;
-        fetch(apiUrl('/api/profile/wishlist'))
-            .then(res => res.json())
-            .then(data => {
-                if (Array.isArray(data.wishlist)) {
-                    setWishlistIds(data.wishlist.map((item: { post_id: number }) => item.post_id));
-                } else {
-                    setWishlistIds([]);
-                }
-            })
-            .catch(err => {
-                console.error("Failed to fetch wishlist:", err);
-                setWishlistIds([]);
-            });
-    }, [user]);
-
-    // Fetch products from backend
-    useEffect(() => {
-        fetch(apiUrl('/api/posts-all'))
-            .then((response) => response.json())
-            .then((data) => {
-                if (!data.posts || !Array.isArray(data.posts)) {
-                    console.error("Invalid data format:", data);
-                    setExplorePageItems([]);
-                    return;
-                }
-
-
-                const transformed: Product[] = data.posts.map((post: MarketplacePost) => ({
-                    id: post.post_id,
-                    title: post.title,
-                    price: post.price ?? 20, // Default price if not provided
-                    forSale: post.sflag === 1,
-                    forRent: post.bflag === 1,
-                    sold: false,
-                    type: getUIType(post.categories),
-                    audience: getUIAudience(post.categories),
-                    colors: getUIColors(post.categories),
-                    sizes: post.size ? [post.size] : [],
-                    condition: getUICondition(post.item_condition),
-                    description: post.description,
-                    images: post.images || [],
-                    lister: {
-                        display: post.lister?.display ?? 'Unknown',
-                        username: post.lister?.username ?? 'unknown-user',
-                        avatarUrl: post.lister?.avatarUrl ?? avatar(post.lister?.display ?? 'Unknown'),
-                    },
-                }));
-
-
-                setExplorePageItems(transformed);
-            })
-            .catch((error) => {
-                console.error('Error fetching explore page items: ', error);
-                fetch('/explore-fallback.json')
-                    .then((response) => response.json())
-                    .then((fallbackItems: Product[]) => setExplorePageItems(fallbackItems))
-                    .catch((fallbackError) => console.error('Error loading fallback explore items: ', fallbackError));
-            });
-    }, []);
-
-    /* filter logic */
-    const filtered = useMemo(()=> explorePageItems.filter((p) => {
-        if (selTypes.length && (!p.type || !p.type.some((c) => selTypes.includes(c)))) return false;
-        if (selGender.length && (!p.audience || !p.audience.some((c) => selGender.includes(c)))) return false;
-
-        if(selCats.length){
-            const rentMatch = selCats.includes('For Rent') && p.forRent;
-            const saleMatch = selCats.includes('For Sale') && p.forSale;
-            if(!rentMatch && !saleMatch) return false;
-        }
-        if (selConds.length && (!p.condition || !selConds.includes(p.condition))) return false;
-        if (selSizes.length && (!p.sizes || !p.sizes.some((s) => selSizes.includes(s)))) return false;
-        if (selColors.length && (!p.colors || !p.colors.some((c) => selColors.includes(c)))) return false;
-        if (p.price < price[0] || p.price > price[1]) return false;
-        return true;
-    }).sort((a, b) => {
-        if (sort === 'Price: Low to High') return a.price - b.price;
-        if (sort === 'Price: High to Low') return b.price - a.price;
-        return Number(b.id) - Number(a.id);
-    }),[selTypes,selGender,selCats,selConds,selSizes,selColors,price,sort,explorePageItems]);
-
-    /* pagination */
-    const pages = Math.ceil(filtered.length/perPage);
-    const items = filtered.slice((page-1)*perPage,page*perPage);
-
-    /* toggle helper */
-    const toggle = (v:string,l:string[],s:React.Dispatch<React.SetStateAction<string[]>>)=>{s(l.includes(v)?l.filter(x=>x!==v):[...l,v]);setPage(1);};
-   
-    const handlePriceChange = (idx: 0 | 1, val: string) => {
-    if (/^\d*$/.test(val)) {  // ensure only digits or empty string
-        setPrice(idx === 0 ? [val, priceInput[1]] : [priceInput[0], val]);
-    }
-    };
-
-    /* render */
-    return (
-        <div className="min-h-screen flex flex-col bg-white">
-            <SiteHeader/>
-
-            <section className="explore-hero">
-                <div className="page-container">
-                    <p className="eyebrow">The community closet</p>
-                    <div className="explore-hero__row">
-                        <h1>Find your next favorite.</h1>
-                        <p>Shop pre-loved pieces or borrow something special. Filter the circle to find exactly what fits your style.</p>
-                    </div>
-                </div>
-            </section>
-
-            <div className="explore-layout page-container">
-                {/* SIDEBAR */}
-                <aside className="explore-filters">
-                    <div className="explore-filters__heading">
-                        <div><span>Refine</span><h2>Filters</h2></div>
-                        <button type="button" onClick={() => { setTypes([]); setCats([]); setConds([]); setSizes([]); setColors([]); setGender([]); setPrice(['0', '80']); setPage(1); }}>Clear all</button>
-                    </div>
-                    {/* sort */}
-                    <div className="filter-group">
-                        <h3>Sort by</h3>
-                        <select value={sort} onChange={e=>{setSort(e.target.value);setPage(1);}}
-                                className="w-full border p-2 text-black">
-                            <option>Most Popular</option><option>Price: Low to High</option><option>Price: High to Low</option>
-                        </select>
-                    </div>
-
-                    {/* gender */}
-                    <div className="filter-group">
-                        <h3>Audience</h3>
-                        {genderOptions.map(g=>(
-                            <label key={g} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selGender.includes(g)}
-                                       onChange={()=>toggle(g,selGender,setGender)}/> {g}
-                            </label>
-                        ))}
-                    </div>
-
-                    {/* type */}
-                    <div className="filter-group">
-                        <h3>Type</h3>
-                        {typeOptions.map(t=>(
-                            <label key={t} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selTypes.includes(t)}
-                                       onChange={()=>toggle(t,selTypes,setTypes)}/> {t}
-                            </label>
-                        ))}
-                    </div>
-
-                    {/* category */}
-                    <div className="filter-group">
-                        <h3>Shop by</h3>
-                        {categoryOptions.map(c=>(
-                            <label key={c} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selCats.includes(c)}
-                                       onChange={()=>toggle(c,selCats,setCats)}/> {c}
-                            </label>
-                        ))}
-                    </div>
-
-                    {/* price */}
-                    <div className="filter-group">
-                        <h3>Price ($)</h3>
-                        <div className="flex gap-2 items-center">
-                            <input type="number" value={priceInput[0]} onChange={e => handlePriceChange(0, e.target.value)} className="border px-2 w-20"/>
-                            <span>-</span>
-                            <input type="number" value={priceInput[1]} onChange={e => handlePriceChange(1, e.target.value)} className="border px-2 w-20"/>
-                        </div>
-                    </div>
-
-                    {/* colours */}
-                    <div className="filter-group">
-                        <h3>Colors</h3>
-                        <div className="flex flex-wrap gap-2">
-                            {colorOptions.map(c=>(
-                                <button key={c} onClick={()=>toggle(c,selColors,setColors)}
-                                        className={`w-6 h-6 rounded-full border-2 ${selColors.includes(c)?'ring-2 ring-offset-1 ring-gray-600':''}`}
-                                        style={{ backgroundColor:c }} aria-label={c}/>
-                            ))}
-                        </div>
-                    </div>
-
-                    {/* size */}
-                    <div className="filter-group">
-                        <h3>Size</h3>
-                        <div className="flex flex-wrap gap-2">
-                            {sizeOptions.map(s=>(
-                                <button key={s} onClick={()=>toggle(s,selSizes,setSizes)}
-                                        className={`px-2 py-1 border text-xs ${selSizes.includes(s)?'bg-gray-200':''}`}>{s}</button>
-                            ))}
-                        </div>
-                    </div>
-
-                    {/* condition */}
-                    <div className="filter-group">
-                        <h3>Condition</h3>
-                        {conditionOptions.map(c=>(
-                            <label key={c} className="flex items-center mb-1">
-                                <input type="checkbox" className="mr-2" checked={selConds.includes(c)}
-                                       onChange={()=>toggle(c,selConds,setConds)}/> {c}
-                            </label>
-                        ))}
-                    </div>
-                </aside>
-
-                {/* MAIN GRID */}
-                <main className="explore-results">
-                    <div className="explore-results__heading">
-                        <div><p>Curated from the community</p><h2>{filtered.length} pieces</h2></div>
-                        <span>Page {Math.min(page, Math.max(pages, 1))} of {Math.max(pages, 1)}</span>
-                    </div>
-
-                    <div className="explore-grid">
-                        {items.map((product) => (
-                            <ProductCard
-                                initialFav={wishlistIds.includes(product.id)}
-                                key={product.id}
-                                product={product}
-                            />
-                        ))}
-                    </div>
-
-                    {/* pagination */}
-                    <div className="explore-pagination">
-                        <button disabled={page===1} onClick={()=>setPage(p=>p-1)}
-                                style={{ color: brandBrown }} className="px-3 py-1 border disabled:opacity-50">Previous</button>
-                        {[...Array(pages)].map((_,i)=>(
-                            <button key={i} onClick={()=>setPage(i+1)}
-                                    style={{ color: brandBrown }}
-                                    className={`px-3 py-1 border ${page===i+1?'bg-gray-200':''}`}>{i+1}</button>
-                        ))}
-                        <button disabled={page===pages} onClick={()=>setPage(p=>p+1)}
-                                style={{ color: brandBrown }} className="px-3 py-1 border disabled:opacity-50">Next</button>
-                    </div>
-                </main>
-            </div>
-            <Footer/>
+      <section className="explore-hero">
+        <div className="page-container">
+          <p className="eyebrow">The community closet</p>
+          <div className="explore-hero__row">
+            <h1>Find your next favorite.</h1>
+            <p>Shop pre-loved pieces or borrow something special. Filter the circle to find exactly what fits your style.</p>
+          </div>
         </div>
-    );
-};
+      </section>
 
-export default ExplorePage;
-export {
-    SiteHeader as Header,
-    ProductCard,
-    Footer,
-    type Product,
-    getUIType, // export for favorites page
-    getUIAudience, 
-    getUIColors, 
-    getUICondition, 
-    avatar,
-    audienceMap, 
-    typesMap, 
-    colorsMap, 
-    dbConditionVals
-};
+      <div className="explore-layout page-container">
+        <aside className="explore-filters">
+          <div className="explore-filters__heading">
+            <div><span>Refine</span><h2>Filters</h2></div>
+            <button onClick={clearAll} type="button">Clear all</button>
+          </div>
+
+          <div className="filter-group">
+            <h3>Sort by</h3>
+            <select className="w-full border p-2 text-black" onChange={(event) => { setSort(event.target.value as Sort); setPage(1); }} value={sort}>
+              {SORTS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </div>
+
+          <div className="filter-group">
+            <h3>Shop by</h3>
+            {categoryOptions.map((option) => (
+              <label className="flex items-center mb-1" key={option}>
+                <input checked={selCats.includes(option)} className="mr-2" onChange={() => toggle(option, selCats, setCats)} type="checkbox" /> {option}
+              </label>
+            ))}
+          </div>
+
+          <div className="filter-group">
+            <h3>Audience</h3>
+            {genderOptions.map((option) => (
+              <label className="flex items-center mb-1" key={option}>
+                <input checked={selGender.includes(option)} className="mr-2" onChange={() => toggle(option, selGender, setGender)} type="checkbox" /> {option}
+              </label>
+            ))}
+          </div>
+
+          <div className="filter-group">
+            <h3>Type</h3>
+            {typeOptions.map((option) => (
+              <label className="flex items-center mb-1" key={option}>
+                <input checked={selTypes.includes(option)} className="mr-2" onChange={() => toggle(option, selTypes, setTypes)} type="checkbox" /> {option}
+              </label>
+            ))}
+          </div>
+
+          <div className="filter-group">
+            <h3>Price ($)</h3>
+            <div className="flex gap-2 items-center">
+              <input aria-label="Minimum price" className="border px-2 w-20" inputMode="numeric" onChange={(event) => handlePriceChange(0, event.target.value)} placeholder="Min" value={priceInput[0]} />
+              <span>-</span>
+              <input aria-label="Maximum price" className="border px-2 w-20" inputMode="numeric" onChange={(event) => handlePriceChange(1, event.target.value)} placeholder="Max" value={priceInput[1]} />
+            </div>
+          </div>
+
+          <div className="filter-group">
+            <h3>Colors</h3>
+            <div className="flex flex-wrap gap-2">
+              {colorOptions.map((color) => (
+                <button
+                  aria-label={color}
+                  aria-pressed={selColors.includes(color)}
+                  className={`w-6 h-6 rounded-full border-2 ${selColors.includes(color) ? 'ring-2 ring-offset-1 ring-gray-600' : ''}`}
+                  key={color}
+                  onClick={() => toggle(color, selColors, setColors)}
+                  style={{ backgroundColor: color }}
+                  type="button"
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="filter-group">
+            <h3>Size</h3>
+            <div className="flex flex-wrap gap-2">
+              {sizeOptions.map((size) => (
+                <button
+                  aria-pressed={selSizes.includes(size)}
+                  className={`px-2 py-1 border text-xs ${selSizes.includes(size) ? 'bg-gray-200' : ''}`}
+                  key={size}
+                  onClick={() => toggle(size, selSizes, setSizes)}
+                  type="button"
+                >
+                  {size}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="filter-group">
+            <h3>Condition</h3>
+            {conditionOptions.map((option) => (
+              <label className="flex items-center mb-1" key={option}>
+                <input checked={selConds.includes(option)} className="mr-2" onChange={() => toggle(option, selConds, setConds)} type="checkbox" /> {option}
+              </label>
+            ))}
+          </div>
+        </aside>
+
+        <main className="explore-results">
+          <div className="explore-results__heading">
+            <div>
+              <p>Curated from the community</p>
+              <h2>{result ? `${result.total} ${result.total === 1 ? 'piece' : 'pieces'}` : 'Loading…'}</h2>
+            </div>
+            <label className="explore-search">
+              <span className="ui-visually-hidden">Search listings</span>
+              <input onChange={(event) => setSearchInput(event.target.value)} placeholder="Search titles and descriptions" type="search" value={searchInput} />
+            </label>
+          </div>
+
+          {loadError ? (
+            <EmptyState
+              action={{ label: 'Try again', onClick: () => window.location.reload() }}
+              description={loadError}
+              title="We couldn't load listings"
+            />
+          ) : !result ? (
+            <div aria-busy="true" className="explore-grid" role="status">
+              <span className="ui-visually-hidden">Loading listings…</span>
+              {Array.from({ length: 6 }, (_, index) => (
+                <div key={index}>
+                  <Skeleton className="closet-skeleton" height="auto" rounded="lg" />
+                  <Skeleton height="1rem" width="65%" />
+                </div>
+              ))}
+            </div>
+          ) : result.items.length === 0 ? (
+            <EmptyState
+              action={{ label: 'Clear filters', onClick: clearAll }}
+              description="Try fewer filters or a different search."
+              title="Nothing matches yet"
+            />
+          ) : (
+            <div className="explore-grid">
+              {result.items.map((product) => (
+                <ProductCard initialFav={wishlistIds.includes(product.id)} key={product.id} product={product} />
+              ))}
+            </div>
+          )}
+
+          {result && totalPages > 1 ? (
+            <nav aria-label="Pages" className="explore-pagination">
+              <button disabled={page === 1} onClick={() => goToPage(page - 1)} type="button">Previous</button>
+              {pageWindow(page, totalPages).map((value, index) => (value === null ? (
+                <span aria-hidden="true" key={`gap-${index}`}>…</span>
+              ) : (
+                <button
+                  aria-current={value === page ? 'page' : undefined}
+                  className={value === page ? 'bg-gray-200' : ''}
+                  key={value}
+                  onClick={() => goToPage(value)}
+                  type="button"
+                >
+                  {value}
+                </button>
+              )))}
+              <button disabled={page === totalPages} onClick={() => goToPage(page + 1)} type="button">Next</button>
+            </nav>
+          ) : null}
+        </main>
+      </div>
+      <SiteFooter />
+    </div>
+  );
+}

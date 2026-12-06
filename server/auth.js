@@ -24,6 +24,8 @@ function createAuth(environment = process.env) {
         return {
             configured: false,
             requireUser: [authNotConfigured],
+            // Without authentication every visitor is treated as signed out.
+            optionalUser: [(req, res, next) => next()],
         };
     }
 
@@ -32,6 +34,25 @@ function createAuth(environment = process.env) {
         issuerBaseURL,
         tokenSigningAlg: 'RS256',
     });
+
+    // Public routes (Explore, the item page) accept a token when there is
+    // one, so they can show friends-only options, and treat requests
+    // without one as signed out.
+    const validateOptionalAccessToken = auth({
+        audience,
+        issuerBaseURL,
+        tokenSigningAlg: 'RS256',
+        authRequired: false,
+    });
+
+    const attachOptionalUser = (req, res, next) => {
+        const payload = req.auth?.payload;
+        const email = payload?.[emailClaim] || payload?.email;
+        if (payload?.sub && typeof email === 'string' && email.trim()) {
+            req.currentUser = { auth0Id: payload.sub, email: email.trim().toLowerCase() };
+        }
+        next();
+    };
 
     const attachCurrentUser = (req, res, next) => {
         const payload = req.auth?.payload;
@@ -52,6 +73,7 @@ function createAuth(environment = process.env) {
     return {
         configured: true,
         requireUser: [validateAccessToken, attachCurrentUser],
+        optionalUser: [validateOptionalAccessToken, attachOptionalUser],
     };
 }
 

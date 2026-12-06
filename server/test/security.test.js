@@ -69,7 +69,7 @@ describe('the running API', () => {
     test('API requests over the limit return 429', async () => {
         const statuses = [];
         for (let i = 0; i < 4; i += 1) {
-            const response = await fetch(`${baseUrl}/api/posts-all`);
+            const response = await fetch(`${baseUrl}/api/listings`);
             statuses.push(response.status);
             if (response.status === 429) {
                 assert.match((await response.json()).error, /too many requests/i);

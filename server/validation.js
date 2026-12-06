@@ -12,13 +12,13 @@ const calendarDateSchema = (message) => z
     .string({ error: message })
     .refine(isCalendarDate, { error: message });
 
-// Express middleware that validates `params` and `body` against zod
-// schemas. Parsed values replace the raw ones, so handlers receive typed,
+// Express middleware that validates `params`, `query`, and `body` against
+// zod schemas. Parsed values replace the raw ones, so handlers receive typed,
 // trimmed data. The first problem is returned as a 400 with the schema's
 // user-facing message.
 function validate(schemas) {
     return (req, res, next) => {
-        for (const part of ['params', 'body']) {
+        for (const part of ['params', 'query', 'body']) {
             const schema = schemas[part];
             if (!schema) continue;
             const result = schema.safeParse(req[part] ?? {});

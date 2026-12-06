@@ -36,7 +36,8 @@ function createImageUpload(uploadsPath) {
         limits: {
             fileSize: 5 * 1024 * 1024,
             files: 5,
-            fields: 12,
+            // The listing editor sends about two dozen text fields.
+            fields: 40,
             fieldSize: 20 * 1024,
         },
         fileFilter(req, file, callback) {

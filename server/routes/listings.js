@@ -2,6 +2,16 @@ const express = require('express');
 const multer = require('multer');
 const { all, exec, get, run } = require('../database');
 const {
+    declineUnreachableRentalRequests,
+    removeUnreachableCartItems,
+} = require('../access-policy');
+const { parseMeasurements } = require('../listing-data');
+const { validate, z } = require('../validation');
+
+const statusBody = z.object({
+    status: z.enum(['draft', 'published', 'archived'], { error: 'Invalid listing status' }),
+});
+const {
     removeFiles,
     storedImagePath,
     storedImageUrl,
@@ -14,47 +24,163 @@ const SIZES = new Set([
     'XX-Small', 'X-Small', 'Small', 'Medium', 'Large', 'X-Large',
     'XX-Large', '3X-Large', '4X-Large',
 ]);
+// Measurements are in inches.
+const MEASUREMENT_KEYS = ['chest', 'waist', 'hips', 'length', 'inseam', 'shoulders', 'sleeve'];
+const MAX_RENTAL_DAYS = 60;
+const MAX_BUFFER_DAYS = 14;
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
-function parseJsonArray(value, fieldName) {
-    if (!value) return [];
+function badRequest(message) {
+    const error = new Error(message);
+    error.statusCode = 400;
+    return error;
+}
+
+function parseJson(value, fieldName, fallback) {
+    if (value === undefined || value === '') return fallback;
     try {
-        const parsed = JSON.parse(value);
-        if (!Array.isArray(parsed)) throw new Error();
-        return parsed;
+        return JSON.parse(value);
     } catch {
-        const error = new Error(`${fieldName} must be a JSON array`);
-        error.statusCode = 400;
-        throw error;
+        throw badRequest(`${fieldName} must be valid JSON`);
     }
 }
 
-function parseBoolean(value) {
-    return value === 'true' || value === '1';
+// Multipart forms send every field as a string. Empty money fields mean
+// "not set".
+const money = (label) => z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? Number(value) : null))
+    .refine((value) => value === null || (Number.isFinite(value) && value >= 0 && value <= 100000), {
+        error: `${label} must be a valid amount`,
+    });
+
+const wholeDays = (label, fallback) => z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? Number(value) : fallback))
+    .refine((value) => Number.isInteger(value) && value >= 0 && value <= 365, {
+        error: `${label} must be a whole number of days`,
+    });
+
+const flag = (fallback) => z
+    .string()
+    .optional()
+    .transform((value) => (value === undefined ? fallback : value === 'true' || value === '1'));
+
+const visibility = z.enum(['public', 'friends', 'off'], { error: 'Choose who can see this option' });
+
+const listingBodySchema = z.object({
+    title: z.string().trim().max(50, { error: 'Title must be 50 characters or fewer' }).default(''),
+    description: z.string().trim().max(500, { error: 'Description must be 500 characters or fewer' }).default(''),
+    itemCondition: z.string().trim().default(''),
+    size: z.string().trim().default(''),
+    salePrice: money('Sale price'),
+    rentPricePerDay: money('Daily rental price'),
+    retailValue: money('Retail value'),
+    depositAmount: money('Deposit'),
+    cleaningFee: money('Cleaning fee'),
+    minRentalDays: wholeDays('Minimum rental length', 2),
+    maxRentalDays: wholeDays('Maximum rental length', 14),
+    bufferDays: wholeDays('Buffer days', 0),
+    rentVisibility: visibility.default('off'),
+    saleVisibility: visibility.default('off'),
+    saleLocalPickup: flag(true),
+    saleShips: flag(false),
+    measurements: z.string().optional(),
+    fitNotes: z.string().trim().max(300, { error: 'Fit notes must be 300 characters or fewer' }).default(''),
+    prohibitedItemsConfirmed: flag(false),
+    categories: z.string().optional(),
+    existingImages: z.string().optional(),
+    status: z.string().optional(),
+}, { error: 'Invalid listing' });
+
+function parseMeasurementsInput(value) {
+    const parsed = parseJson(value, 'measurements', {});
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw badRequest('measurements must be an object');
+    }
+    const measurements = {};
+    for (const key of MEASUREMENT_KEYS) {
+        const raw = parsed[key];
+        if (raw === undefined || raw === null || raw === '') continue;
+        const inches = Number(raw);
+        if (!Number.isFinite(inches) || inches <= 0 || inches > 200) {
+            throw badRequest(`Enter ${key} in inches`);
+        }
+        measurements[key] = Math.round(inches * 10) / 10;
+    }
+    return measurements;
 }
 
 function parseListingBody(body) {
-    const rawPrice = String(body.price || '').trim();
-    const categories = [...new Set(
-        parseJsonArray(body.categories, 'categories')
-            .map(Number)
-            .filter((categoryId) => Number.isInteger(categoryId) && categoryId >= 1 && categoryId <= 15),
-    )];
+    const result = listingBodySchema.safeParse(body ?? {});
+    if (!result.success) throw badRequest(result.error.issues[0]?.message || 'Invalid listing');
+    const values = result.data;
+
+    const categories = parseJson(values.categories, 'categories', []);
+    const existingImages = parseJson(values.existingImages, 'existingImages', []);
+    if (!Array.isArray(categories)) throw badRequest('categories must be a JSON array');
+    if (!Array.isArray(existingImages)) throw badRequest('existingImages must be a JSON array');
 
     return {
-        title: String(body.title || '').trim(),
-        description: String(body.description || '').trim(),
-        itemCondition: String(body.itemCondition || '').trim(),
-        size: String(body.size || '').trim(),
-        price: rawPrice ? Number(rawPrice) : null,
-        forSale: parseBoolean(body.forSale),
-        forRent: parseBoolean(body.forRent),
-        categories,
-        existingImages: parseJsonArray(body.existingImages, 'existingImages')
-            .filter((imageUrl) => typeof imageUrl === 'string'),
+        title: values.title,
+        description: values.description,
+        itemCondition: values.itemCondition,
+        size: values.size,
+        salePrice: values.salePrice,
+        rentPricePerDay: values.rentPricePerDay,
+        retailValue: values.retailValue,
+        depositAmount: values.depositAmount,
+        cleaningFee: values.cleaningFee,
+        minRentalDays: values.minRentalDays,
+        maxRentalDays: values.maxRentalDays,
+        bufferDays: values.bufferDays,
+        rentVisibility: values.rentVisibility,
+        saleVisibility: values.saleVisibility,
+        saleLocalPickup: values.saleLocalPickup,
+        saleShips: values.saleShips,
+        measurements: parseMeasurementsInput(values.measurements),
+        fitNotes: values.fitNotes,
+        prohibitedItemsConfirmed: values.prohibitedItemsConfirmed,
+        categories: [...new Set(
+            categories
+                .map(Number)
+                .filter((categoryId) => Number.isInteger(categoryId) && categoryId >= 1 && categoryId <= 15),
+        )],
+        existingImages: existingImages.filter((imageUrl) => typeof imageUrl === 'string'),
+    };
+}
+
+// The editor's values for a saved listing, so publishing from the closet
+// checks exactly what the owner would see in the editor.
+function storedListingValues(listing) {
+    return {
+        title: listing.title || '',
+        description: listing.description || '',
+        itemCondition: listing.item_condition,
+        size: listing.size,
+        salePrice: listing.sale_price,
+        rentPricePerDay: listing.rent_price_per_day,
+        retailValue: listing.retail_value,
+        depositAmount: listing.deposit_amount,
+        cleaningFee: listing.cleaning_fee,
+        minRentalDays: listing.min_rental_days,
+        maxRentalDays: listing.max_rental_days,
+        bufferDays: listing.buffer_days,
+        rentVisibility: listing.rent_visibility,
+        saleVisibility: listing.sale_visibility,
+        saleLocalPickup: listing.sale_local_pickup === 1,
+        saleShips: listing.sale_ships === 1,
+        measurements: listing.measurements,
+        fitNotes: listing.fit_notes || '',
+        prohibitedItemsConfirmed: Boolean(listing.prohibited_items_confirmed_at),
+        categories: listing.categories,
     };
 }
 
@@ -62,21 +188,31 @@ function validateListing(listing, status, imageUrls) {
     if (!LISTING_STATUSES.has(status)) return ['Invalid listing status'];
 
     const errors = [];
-    if (listing.title.length > 50) errors.push('Title must be 50 characters or fewer');
-    if (listing.description.length > 500) errors.push('Description must be 500 characters or fewer');
-    if (listing.price !== null && (!Number.isFinite(listing.price) || listing.price <= 0)) {
-        errors.push('Price must be greater than zero');
+    const renting = listing.rentVisibility !== 'off';
+    const selling = listing.saleVisibility !== 'off';
+    if (listing.minRentalDays < 2) errors.push('Rentals are at least 2 days, to allow for pickup and drop-off');
+    if (listing.maxRentalDays < listing.minRentalDays) {
+        errors.push('The maximum rental length must be at least the minimum');
     }
+    if (listing.maxRentalDays > MAX_RENTAL_DAYS) errors.push(`Rentals can be at most ${MAX_RENTAL_DAYS} days`);
+    if (listing.bufferDays > MAX_BUFFER_DAYS) errors.push(`Buffer days can be at most ${MAX_BUFFER_DAYS}`);
 
     if (status === 'published') {
         if (!listing.title) errors.push('Title is required');
         if (!listing.description) errors.push('Description is required');
         if (!CONDITIONS.has(listing.itemCondition)) errors.push('Select a valid condition');
         if (!SIZES.has(listing.size)) errors.push('Select a valid size');
-        if (listing.price === null) errors.push('Price is required');
-        if (!listing.forSale && !listing.forRent) errors.push('Select sale, rental, or both');
+        if (!renting && !selling) errors.push('Offer the item for rent, for sale, or both');
+        if (selling && !(listing.salePrice > 0)) errors.push('Enter a sale price');
+        if (selling && !listing.saleLocalPickup && !listing.saleShips) {
+            errors.push('Choose local pickup, shipping, or both for a sale');
+        }
+        if (renting && !(listing.rentPricePerDay > 0)) errors.push('Enter a daily rental price');
         if (listing.categories.length < 2) errors.push('Select an audience and item type');
         if (imageUrls.length === 0) errors.push('Add at least one image');
+        if (!listing.prohibitedItemsConfirmed) {
+            errors.push('Confirm that this item is not on the prohibited items list');
+        }
     }
 
     return errors;
@@ -139,6 +275,7 @@ async function loadListing(db, postId, email) {
     ]);
     listing.images = images.map((image) => image.image_url);
     listing.categories = categories.map((category) => category.category_id);
+    listing.measurements = parseMeasurements(listing.measurements);
     return listing;
 }
 
@@ -146,17 +283,39 @@ async function replaceListingDetails(db, postId, listing, status, imageUrls) {
     await run(
         db,
         `UPDATE Post
-         SET title = ?, description = ?, item_condition = ?, size = ?, price = ?,
-             bflag = ?, sflag = ?, listing_status = ?, updated_at = CURRENT_TIMESTAMP
+         SET title = ?, description = ?, item_condition = ?, size = ?,
+             sale_price = ?, rent_price_per_day = ?, retail_value = ?,
+             deposit_amount = ?, cleaning_fee = ?,
+             min_rental_days = ?, max_rental_days = ?, buffer_days = ?,
+             rent_visibility = ?, sale_visibility = ?,
+             sale_local_pickup = ?, sale_ships = ?,
+             measurements = ?, fit_notes = ?,
+             prohibited_items_confirmed_at = CASE
+                 WHEN ? THEN COALESCE(prohibited_items_confirmed_at, CURRENT_TIMESTAMP)
+                 ELSE NULL
+             END,
+             listing_status = ?, updated_at = CURRENT_TIMESTAMP
          WHERE post_id = ?`,
         [
             listing.title,
             listing.description,
             listing.itemCondition,
             listing.size,
-            listing.price,
-            listing.forRent ? 1 : 0,
-            listing.forSale ? 1 : 0,
+            listing.salePrice,
+            listing.rentPricePerDay,
+            listing.retailValue,
+            listing.depositAmount,
+            listing.cleaningFee,
+            listing.minRentalDays,
+            listing.maxRentalDays,
+            listing.bufferDays,
+            listing.rentVisibility,
+            listing.saleVisibility,
+            listing.saleLocalPickup ? 1 : 0,
+            listing.saleShips ? 1 : 0,
+            Object.keys(listing.measurements).length ? JSON.stringify(listing.measurements) : null,
+            listing.fitNotes || null,
+            listing.prohibitedItemsConfirmed ? 1 : 0,
             status,
             postId,
         ],
@@ -179,6 +338,15 @@ async function replaceListingDetails(db, postId, listing, status, imageUrls) {
             [postId, imageUrl],
         );
     }
+}
+
+// After an owner changes who can see a listing, people it no longer reaches
+// lose pending requests and cart items for it. Accepted rentals and
+// purchases are never cancelled (policies.md, "Who can see your listing").
+async function applyAccessChanges(db, postId) {
+    const autoDeclinedCount = await declineUnreachableRentalRequests(db, { postId });
+    const removedFromCartsCount = await removeUnreachableCartItems(db, { postId });
+    return { autoDeclinedCount, removedFromCartsCount };
 }
 
 const noLimit = (req, res, next) => next();
@@ -220,8 +388,8 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                     db,
                     `INSERT INTO Post (
                         closet_id, owner_id, title, likes, description, item_condition,
-                        size, price, bflag, sflag, listing_status, updated_at
-                     ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+                        size, listing_status, updated_at
+                     ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
                     [
                         closetId,
                         req.currentUser.email,
@@ -229,9 +397,6 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                         listing.description,
                         listing.itemCondition,
                         listing.size,
-                        listing.price,
-                        listing.forRent ? 1 : 0,
-                        listing.forSale ? 1 : 0,
                         status,
                     ],
                 );
@@ -274,9 +439,11 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                 throw error;
             }
 
+            let effects;
             await exec(db, 'BEGIN IMMEDIATE;');
             try {
                 await replaceListingDetails(db, postId, listing, status, imageUrls);
+                effects = await applyAccessChanges(db, postId);
                 await exec(db, 'COMMIT;');
             } catch (error) {
                 await exec(db, 'ROLLBACK;');
@@ -290,52 +457,46 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                     .filter(Boolean),
             );
             const savedListing = await loadListing(db, postId, req.currentUser.email);
-            res.json({ listing: savedListing });
+            res.json({ listing: savedListing, ...effects });
         } catch (error) {
             removeFiles(files);
             throw error;
         }
     }));
 
-    router.patch('/:postId/status', ...requireUser, asyncRoute(async (req, res) => {
+    router.patch('/:postId/status', ...requireUser, validate({ body: statusBody }), asyncRoute(async (req, res) => {
         const postId = Number(req.params.postId);
-        const status = String(req.body.status || '');
+        const { status } = req.body;
         const listing = await loadListing(db, postId, req.currentUser.email);
         if (!listing) {
             res.status(404).json({ error: 'Listing not found' });
             return;
         }
 
-        if (!LISTING_STATUSES.has(status)) {
-            res.status(400).json({ error: 'Invalid listing status' });
-            return;
-        }
-
         if (status === 'published') {
-            const values = {
-                title: listing.title,
-                description: listing.description,
-                itemCondition: listing.item_condition,
-                size: listing.size,
-                price: listing.price,
-                forSale: listing.sflag === 1,
-                forRent: listing.bflag === 1,
-                categories: listing.categories,
-            };
-            const errors = validateListing(values, status, listing.images);
+            const errors = validateListing(storedListingValues(listing), status, listing.images);
             if (errors.length) {
                 res.status(400).json({ error: errors.join('. ') });
                 return;
             }
         }
 
-        await run(
-            db,
-            `UPDATE Post SET listing_status = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE post_id = ? AND owner_id = ?`,
-            [status, postId, req.currentUser.email],
-        );
-        res.json({ listing: await loadListing(db, postId, req.currentUser.email) });
+        let effects;
+        await exec(db, 'BEGIN IMMEDIATE;');
+        try {
+            await run(
+                db,
+                `UPDATE Post SET listing_status = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE post_id = ? AND owner_id = ?`,
+                [status, postId, req.currentUser.email],
+            );
+            effects = await applyAccessChanges(db, postId);
+            await exec(db, 'COMMIT;');
+        } catch (error) {
+            await exec(db, 'ROLLBACK;');
+            throw error;
+        }
+        res.json({ listing: await loadListing(db, postId, req.currentUser.email), ...effects });
     }));
 
     router.delete('/:postId', ...requireUser, asyncRoute(async (req, res) => {
@@ -373,7 +534,9 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
         if (error instanceof multer.MulterError) {
             const message = error.code === 'LIMIT_FILE_SIZE'
                 ? 'Each image must be 5 MB or smaller'
-                : 'Upload up to five JPEG, PNG, or WebP images';
+                : error.code === 'LIMIT_FIELD_COUNT' || error.code === 'LIMIT_FIELD_VALUE'
+                    ? 'The listing form has too many or too long fields'
+                    : 'Upload up to five JPEG, PNG, or WebP images';
             res.status(400).json({ error: message });
             return;
         }

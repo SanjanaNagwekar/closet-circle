@@ -4,7 +4,7 @@
 export type IconName =
   | 'closet' | 'bag' | 'tag' | 'calendar' | 'heart' | 'user' | 'users'
   | 'plus' | 'dots' | 'edit' | 'archive' | 'trash' | 'eye' | 'arrow-right'
-  | 'chevron-right' | 'external' | 'sparkle' | 'clock';
+  | 'chevron-right' | 'external' | 'sparkle' | 'clock' | 'settings';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   closet: <><path d="M5 3.5h14v17H5z" /><path d="M12 3.5v17M9.5 11v2M14.5 11v2" /></>,
@@ -25,6 +25,7 @@ const PATHS: Record<IconName, React.ReactNode> = {
   external: <><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></>,
   sparkle: <path d="M12 3.5 13.8 9 19.5 10.5 13.8 12 12 17.5 10.2 12 4.5 10.5 10.2 9z" />,
   clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
+  settings: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
 };
 
 export default function Icon({ name, size = 18, className }: { name: IconName; size?: number; className?: string }) {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { auth0 } from '@/lib/auth0';
+import { getApiBaseUrl } from '@/lib/server-api';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -8,16 +9,6 @@ export const dynamic = 'force-dynamic';
 type RouteContext = {
   params: Promise<{ path: string[] }>;
 };
-
-function getApiBaseUrl(): URL {
-  const apiBaseUrl = new URL(process.env.API_BASE_URL || 'http://127.0.0.1:8800');
-
-  if (apiBaseUrl.protocol !== 'http:' && apiBaseUrl.protocol !== 'https:') {
-    throw new Error('API_BASE_URL must use http or https');
-  }
-
-  return apiBaseUrl;
-}
 
 async function proxyRequest(request: NextRequest, context: RouteContext) {
   const { path } = await context.params;

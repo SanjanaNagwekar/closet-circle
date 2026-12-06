@@ -149,16 +149,16 @@ test('GET /api/posts/trending returns posts with lister metadata', async () => {
 test('public marketplace endpoints exclude draft and archived listings', async () => {
     await runDatabase(
         `INSERT INTO Post (
-            closet_id, owner_id, title, item_condition, size, price,
-            bflag, sflag, listing_status
-         ) VALUES (1, 'user1@email.com', ?, 'good', 'Medium', 10, 0, 1, 'draft')`,
+            closet_id, owner_id, title, item_condition, size, sale_price,
+            sale_visibility, listing_status
+         ) VALUES (1, 'user1@email.com', ?, 'good', 'Medium', 10, 'public', 'draft')`,
         ['Private draft listing'],
     );
     await runDatabase(
         `INSERT INTO Post (
-            closet_id, owner_id, title, item_condition, size, price,
-            bflag, sflag, listing_status
-         ) VALUES (1, 'user1@email.com', ?, 'good', 'Medium', 10, 0, 1, 'archived')`,
+            closet_id, owner_id, title, item_condition, size, sale_price,
+            sale_visibility, listing_status
+         ) VALUES (1, 'user1@email.com', ?, 'good', 'Medium', 10, 'public', 'archived')`,
         ['Archived listing'],
     );
 
@@ -166,14 +166,14 @@ test('public marketplace endpoints exclude draft and archived listings', async (
         `SELECT public_id FROM User WHERE email = 'user1@email.com'`,
     );
     const [allPostsResponse, profilePostsResponse] = await Promise.all([
-        fetch(`${BASE_URL}/api/posts-all`),
-        fetch(`${BASE_URL}/api/profile/posts?user=${publicId}`),
+        fetch(`${BASE_URL}/api/listings?pageSize=48&q=listing`),
+        fetch(`${BASE_URL}/api/users/${publicId}/listings`),
     ]);
     assert.equal(allPostsResponse.status, 200);
     assert.equal(profilePostsResponse.status, 200);
 
-    const publicTitles = (await allPostsResponse.json()).posts.map((post) => post.title);
-    const profileTitles = (await profilePostsResponse.json()).posts.map((post) => post.title);
+    const publicTitles = (await allPostsResponse.json()).listings.map((post) => post.title);
+    const profileTitles = (await profilePostsResponse.json()).listings.map((post) => post.title);
     assert.equal(publicTitles.includes('Private draft listing'), false);
     assert.equal(publicTitles.includes('Archived listing'), false);
     assert.equal(profileTitles.includes('Private draft listing'), false);
@@ -206,9 +206,9 @@ test('public endpoints never expose email addresses', async () => {
     );
     const endpoints = [
         '/api/posts/trending',
-        '/api/posts-all',
-        `/api/profile/posts?user=${publicId}`,
-        `/api/profile/followers?user=${publicId}`,
+        '/api/listings',
+        '/api/listings/1',
+        `/api/users/${publicId}/listings`,
         `/api/users/${publicId}`,
     ];
 
@@ -234,12 +234,39 @@ test('public profiles are looked up by public ID, not email', async () => {
 
     const [byEmail, unknownUser, legacyLookup] = await Promise.all([
         fetch(`${BASE_URL}/api/users/user1@email.com`),
-        fetch(`${BASE_URL}/api/profile/posts?user=does-not-exist`),
+        fetch(`${BASE_URL}/api/users/does-not-exist/listings`),
         fetch(`${BASE_URL}/api/profile?email=user1@email.com`),
     ]);
     assert.equal(byEmail.status, 404);
     assert.equal(unknownUser.status, 404);
     assert.equal(legacyLookup.status, 404);
+});
+
+test('Explore is paginated on the server', async () => {
+    const first = await (await fetch(`${BASE_URL}/api/listings?pageSize=5&page=1`)).json();
+    const second = await (await fetch(`${BASE_URL}/api/listings?pageSize=5&page=2`)).json();
+    assert.equal(first.listings.length, 5);
+    assert.equal(first.pageSize, 5);
+    assert.ok(first.total > 5);
+    assert.equal(first.totalPages, Math.ceil(first.total / 5));
+    const firstIds = new Set(first.listings.map((listing) => listing.post_id));
+    assert.equal(second.listings.some((listing) => firstIds.has(listing.post_id)), false);
+
+    const rentals = await (await fetch(`${BASE_URL}/api/listings?option=rent&pageSize=48`)).json();
+    assert.ok(rentals.listings.length > 0);
+    assert.ok(rentals.listings.every((listing) => listing.rent && listing.rent.price_per_day > 0));
+
+    const cheap = await (await fetch(`${BASE_URL}/api/listings?option=sale&maxPrice=20&sort=price_desc&pageSize=48`)).json();
+    const prices = cheap.listings.map((listing) => listing.sale.price);
+    assert.ok(prices.every((price) => price <= 20));
+    assert.deepEqual(prices, [...prices].sort((a, b) => b - a));
+
+    const search = await (await fetch(`${BASE_URL}/api/listings?q=Nike`)).json();
+    assert.ok(search.listings.length > 0);
+    assert.ok(search.listings.every((listing) => /nike/i.test(`${listing.title} ${listing.description}`)));
+
+    const invalid = await fetch(`${BASE_URL}/api/listings?pageSize=1000`);
+    assert.equal(invalid.status, 400);
 });
 
 test('protected endpoints reject requests without an access token', async () => {

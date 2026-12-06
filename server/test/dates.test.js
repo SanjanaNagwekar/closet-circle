@@ -101,7 +101,7 @@ describe('rental routes at the late-evening timezone boundary', () => {
         listing = await get(
             database,
             `SELECT post_id, owner_id FROM Post
-             WHERE bflag = 1 AND listing_status = 'published'
+             WHERE rent_visibility = 'public' AND listing_status = 'published'
              ORDER BY post_id DESC LIMIT 1`,
         );
 

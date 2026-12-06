@@ -11,7 +11,8 @@ const {
     resolveDatabasePath,
     run,
 } = require('./database');
-const { findUserByPublicId, listPublicPosts, toPublicProfile } = require('./public-data');
+const { findUserByPublicId, toPublicProfile } = require('./public-data');
+const { validate, z } = require('./validation');
 const { appTimeZone } = require('./dates');
 const { createSecurity, trustProxyHops } = require('./security');
 
@@ -49,6 +50,8 @@ var profileRouter = require("./routes/profile");
 const cartRouter = require('./routes/cart');
 const listingsRouter = require('./routes/listings');
 const rentalsRouter = require('./routes/rentals');
+const friendsRouter = require('./routes/friends');
+const marketplaceRouter = require('./routes/marketplace');
 
 app.use(express.json());
 
@@ -84,6 +87,8 @@ app.use(
     }),
 );
 app.use("/api/profile", profileRouter(db, apiAuth));
+app.use('/api/friends', friendsRouter(db, apiAuth));
+app.use('/api', marketplaceRouter(db, apiAuth));
 
 app.get('/health', (req, res) => {
     res.json({ status: 'ok', service: 'closet-circle-api' });
@@ -103,14 +108,6 @@ app.get('/', (req, res) => {
     res.json("hello this is the backend")
 })
 
-app.get('/api/posts/trending', asyncRoute(async (req, res) => {
-    res.json({ trending: await listPublicPosts(db, { trending: true }) });
-}));
-
-app.get('/api/posts-all', asyncRoute(async (req, res) => {
-    res.json({ posts: await listPublicPosts(db) });
-}));
-
 // Completes account setup for a newly authenticated user.
 app.post('/api/users/new', ...apiAuth.requireUser, asyncRoute(async (req, res) => {
     const { first_name, last_name, bio } = req.body;
@@ -127,7 +124,8 @@ app.post('/api/users/new', ...apiAuth.requireUser, asyncRoute(async (req, res) =
 app.get('/api/users/me', ...apiAuth.requireUser, asyncRoute(async (req, res) => {
     const user = await get(
         db,
-        `SELECT email, public_id, first_name, last_name, join_date, bio
+        `SELECT email, public_id, first_name, last_name, join_date, bio,
+                default_rent_visibility, default_sale_visibility
          FROM User WHERE email = ?`,
         [req.currentUser.email],
     );
@@ -135,8 +133,41 @@ app.get('/api/users/me', ...apiAuth.requireUser, asyncRoute(async (req, res) => 
         res.status(404).json({ error: 'Account setup is not complete' });
         return;
     }
-    res.json({ user: { ...toPublicProfile(user), email: user.email } });
+    res.json({
+        user: {
+            ...toPublicProfile(user),
+            email: user.email,
+            listing_defaults: {
+                rent_visibility: user.default_rent_visibility,
+                sale_visibility: user.default_sale_visibility,
+            },
+        },
+    });
 }));
+
+// Who new listings are shown to by default (Settings).
+const visibilitySchema = z.enum(['public', 'friends', 'off'], { error: 'Choose public, friends only, or off' });
+const listingDefaultsBody = z.object({
+    rent_visibility: visibilitySchema,
+    sale_visibility: visibilitySchema,
+});
+app.put(
+    '/api/users/me/listing-defaults',
+    ...apiAuth.requireUser,
+    validate({ body: listingDefaultsBody }),
+    asyncRoute(async (req, res) => {
+        const result = await run(
+            db,
+            `UPDATE User SET default_rent_visibility = ?, default_sale_visibility = ? WHERE email = ?`,
+            [req.body.rent_visibility, req.body.sale_visibility, req.currentUser.email],
+        );
+        if (result.changes === 0) {
+            res.status(404).json({ error: 'Account setup is not complete' });
+            return;
+        }
+        res.json({ listing_defaults: req.body });
+    }),
+);
 
 // Public profile, addressed by public ID rather than email.
 app.get('/api/users/:publicId', asyncRoute(async (req, res) => {
@@ -145,7 +176,13 @@ app.get('/api/users/:publicId', asyncRoute(async (req, res) => {
         res.status(404).json({ error: 'User not found' });
         return;
     }
-    res.json({ user: toPublicProfile(user) });
+    // Who someone's friends are stays private; only the count is shown.
+    const { friend_count: friendCount } = await get(
+        db,
+        `SELECT COUNT(*) AS friend_count FROM Friendship WHERE email = ?`,
+        [user.email],
+    );
+    res.json({ user: { ...toPublicProfile(user), friend_count: friendCount } });
 }));
 
 app.use(authErrorHandler);

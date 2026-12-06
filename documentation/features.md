@@ -4,18 +4,20 @@ This document describes the behavior available in the hosted Closet Circle appli
 
 ## Public discovery
 
-- Browse seeded and user-created published listings.
+- Browse seeded and user-created published listings. Search, filters, and pages are handled by the server, which only returns listings the visitor is allowed to see.
 - Search listing titles and descriptions.
-- Filter by audience, item type, color, size, and condition.
+- Filter by rent or sale, audience, item type, color, size, condition, and price.
 - Open a quick view for details without leaving the results page.
-- View sale and rental availability before starting an authenticated action.
+- Open any listing's own page at `/items/[id]`, with photos, rent and buy options, size and fit, and the seller. Shared links show the photo, title, and price for public listings and a generic preview for anything else.
+- Cards show what the visitor can do, for example "Rent $8/day · Buy $45".
 
 ## Accounts and profiles
 
 - Sign in through Auth0.
 - Create and update a marketplace profile.
 - View private buyer, seller, and rental activity only for the signed-in account.
-- Follow or unfollow other marketplace profiles.
+- Send, accept, decline, and cancel friend requests, and remove friends. Friends are mutual: a request does nothing until it is accepted.
+- Choose a default for who sees new listings in Settings.
 
 ## Seller workflow
 
@@ -31,7 +33,10 @@ flowchart LR
     Archive --> Delete
 ```
 
-- Create sale, rental, or dual-purpose listings.
+- Create sale, rental, or dual-purpose listings, choosing separately who can rent and who can buy: public, friends only, or off (for example "Rent: friends only · Sell: public").
+- Set a sale price and pickup or shipping, a daily rental price, an optional deposit and cleaning fee, minimum and maximum rental length (at least 2 days), buffer days, measurements, fit notes, and retail value.
+- Confirm the item is not on the prohibited items list before publishing.
+- Changing a listing to friends only declines pending rental requests from people who are not friends. Accepted rentals and sales are never cancelled.
 - Upload up to five validated JPEG, PNG, or WebP images.
 - Save incomplete work as a draft.
 - Preview and publish complete listings.

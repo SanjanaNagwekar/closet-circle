@@ -7,7 +7,9 @@ const express = require('express');
 
 const { closeDatabase, initializeDatabase, openDatabase } = require('../database');
 const cartRouter = require('../routes/cart');
+const friendsRouter = require('../routes/friends');
 const profileRouter = require('../routes/profile');
+const { testAuth } = require('./helpers');
 
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'closet-circle-authorization-'));
 const TEST_DATABASE_PATH = path.join(TEST_DATA_DIR, 'closet-circle.db');
@@ -70,17 +72,17 @@ test.before(async () => {
     const aliceListing = await run(
         `INSERT INTO Post (
             closet_id, owner_id, title, description, item_condition, size,
-            price, bflag, sflag, listing_status, updated_at
+            sale_price, sale_visibility, listing_status, updated_at
          ) VALUES (1, 'alice@example.com', 'Alice listing', 'Test listing',
-                   'good', 'Medium', 12, 0, 1, 'published', CURRENT_TIMESTAMP)`,
+                   'good', 'Medium', 12, 'public', 'published', CURRENT_TIMESTAMP)`,
     );
     aliceListingId = aliceListing.lastID;
     const bobListing = await run(
         `INSERT INTO Post (
             closet_id, owner_id, title, description, item_condition, size,
-            price, bflag, sflag, listing_status, updated_at
+            sale_price, sale_visibility, listing_status, updated_at
          ) VALUES (1, 'bob@example.com', 'Bob listing', 'Test listing',
-                   'good', 'Medium', 18, 0, 1, 'published', CURRENT_TIMESTAMP)`,
+                   'good', 'Medium', 18, 'public', 'published', CURRENT_TIMESTAMP)`,
     );
     bobListingId = bobListing.lastID;
 
@@ -122,7 +124,7 @@ test.before(async () => {
     const availablePost = await get(
         `SELECT P.post_id
          FROM Post P
-         WHERE P.sflag = 1
+         WHERE P.sale_visibility = 'public'
            AND P.owner_id <> 'alice@example.com'
            AND P.listing_status = 'published'
            AND NOT EXISTS (
@@ -159,7 +161,7 @@ test.before(async () => {
     const rentalPost = await get(
         `SELECT P.post_id
          FROM Post P
-         WHERE P.bflag = 1
+         WHERE P.rent_visibility = 'public'
            AND P.owner_id <> 'alice@example.com'
            AND P.listing_status = 'published'
            AND P.post_id <> ?
@@ -179,20 +181,8 @@ test.before(async () => {
 
     const app = express();
     app.use(express.json());
-    const testAuth = {
-        requireUser: [
-            (req, res, next) => {
-                const email = req.headers['x-test-user'];
-                if (!email) {
-                    res.status(401).json({ error: 'Authentication required' });
-                    return;
-                }
-                req.currentUser = { email };
-                next();
-            },
-        ],
-    };
     app.use('/api/profile/cart', cartRouter(database, testAuth));
+    app.use('/api/friends', friendsRouter(database, testAuth));
     app.use(
         '/api/profile',
         profileRouter(database, testAuth),
@@ -289,7 +279,6 @@ test('favorites use the authenticated user instead of request-provided identity'
     assert.equal(JSON.stringify(aliceWishlist).includes('@'), false);
     const favorite = aliceWishlist.wishlist.find((item) => item.post_id === favoritePostId);
     assert.match(favorite.lister.username, /^[0-9a-f]{16}$/);
-    assert.equal(favorite.username, favorite.lister.username);
 
     const removeResponse = await request('/api/profile/wishlist', 'alice@example.com', {
         method: 'DELETE',
@@ -298,47 +287,51 @@ test('favorites use the authenticated user instead of request-provided identity'
     assert.equal(removeResponse.status, 204);
 });
 
-test('following uses public IDs and never returns email addresses', async () => {
+test('friend requests use public IDs and never return email addresses', async () => {
     const bob = await get(`SELECT public_id FROM User WHERE email = 'bob@example.com'`);
     const alice = await get(`SELECT public_id FROM User WHERE email = 'alice@example.com'`);
 
-    const followByEmail = await request('/api/profile/add-friend', 'alice@example.com', {
+    const byEmail = await request('/api/friends/requests', 'alice@example.com', {
         method: 'POST',
         body: JSON.stringify({ user: 'bob@example.com' }),
     });
-    assert.equal(followByEmail.status, 404);
+    assert.equal(byEmail.status, 404);
 
-    const followSelf = await request('/api/profile/add-friend', 'alice@example.com', {
+    const self = await request('/api/friends/requests', 'alice@example.com', {
         method: 'POST',
         body: JSON.stringify({ user: alice.public_id }),
     });
-    assert.equal(followSelf.status, 400);
+    assert.equal(self.status, 400);
 
-    const follow = await request('/api/profile/add-friend', 'alice@example.com', {
+    const sent = await request('/api/friends/requests', 'alice@example.com', {
         method: 'POST',
         body: JSON.stringify({ user: bob.public_id }),
     });
-    assert.equal(follow.status, 200);
+    assert.equal(sent.status, 201);
+    const { request_id: requestId } = await sent.json();
 
-    const friends = await (await request('/api/profile/friends', 'alice@example.com')).json();
-    assert.deepEqual(friends.friends, [
-        { public_id: bob.public_id, first_name: 'Bob', last_name: 'Buyer' },
-    ]);
-
-    const followers = await (await fetch(
-        `${baseUrl}/api/profile/followers?user=${bob.public_id}`,
-    )).json();
-    assert.deepEqual(followers.followers, [
+    const bobView = await (await request('/api/friends', 'bob@example.com')).json();
+    assert.deepEqual(bobView.incoming.map((entry) => entry.person), [
         { public_id: alice.public_id, first_name: 'Alice', last_name: 'Buyer' },
     ]);
+    assert.equal(JSON.stringify(bobView).includes('@'), false);
 
-    const unfollow = await request('/api/profile/remove-friend', 'alice@example.com', {
-        method: 'DELETE',
-        body: JSON.stringify({ user: bob.public_id }),
+    const accepted = await request(`/api/friends/requests/${requestId}`, 'bob@example.com', {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'accept' }),
     });
-    assert.equal(unfollow.status, 200);
-    const afterUnfollow = await (await request('/api/profile/friends', 'alice@example.com')).json();
-    assert.deepEqual(afterUnfollow.friends, []);
+    assert.equal(accepted.status, 200);
+
+    const aliceView = await (await request('/api/friends', 'alice@example.com')).json();
+    assert.deepEqual(aliceView.friends.map((entry) => entry.person), [
+        { public_id: bob.public_id, first_name: 'Bob', last_name: 'Buyer' },
+    ]);
+    assert.equal(JSON.stringify(aliceView).includes('@'), false);
+
+    const removed = await request(`/api/friends/${bob.public_id}`, 'alice@example.com', { method: 'DELETE' });
+    assert.equal(removed.status, 204);
+    const afterRemove = await (await request('/api/friends', 'alice@example.com')).json();
+    assert.deepEqual(afterRemove.friends, []);
 });
 
 test('seller history cannot be read without authentication', async () => {
@@ -467,13 +460,13 @@ test('startup removes invalid legacy cart items but keeps valid ones', async () 
         `SELECT transaction_id FROM Transactions WHERE email = 'carol@example.com' AND status = 'pending'`,
     );
     const cart = { lastID: cartId };
-    const rentalPost = await get(`SELECT post_id FROM Post WHERE bflag = 1 ORDER BY post_id LIMIT 1`);
+    const rentalPost = await get(`SELECT post_id FROM Post WHERE rent_visibility = 'public' ORDER BY post_id LIMIT 1`);
     const purchasePost = await get(
-        `SELECT post_id FROM Post WHERE sflag = 1 AND post_id <> ? ORDER BY post_id LIMIT 1`,
+        `SELECT post_id FROM Post WHERE sale_visibility = 'public' AND post_id <> ? ORDER BY post_id LIMIT 1`,
         [rentalPost.post_id],
     );
     const datedPost = await get(
-        `SELECT post_id FROM Post WHERE bflag = 1 AND post_id NOT IN (?, ?) ORDER BY post_id LIMIT 1`,
+        `SELECT post_id FROM Post WHERE rent_visibility = 'public' AND post_id NOT IN (?, ?) ORDER BY post_id LIMIT 1`,
         [rentalPost.post_id, purchasePost.post_id],
     );
     await run(

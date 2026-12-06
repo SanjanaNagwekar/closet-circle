@@ -12,6 +12,7 @@ const {
     storedImagePath,
 } = require('../listing-storage');
 const listingsRouter = require('../routes/listings');
+const { testAuth } = require('./helpers');
 
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'closet-circle-listings-'));
 const TEST_DATABASE_PATH = path.join(TEST_DATA_DIR, 'closet-circle.db');
@@ -28,9 +29,19 @@ let uploadsPath;
 function listingForm(overrides = {}) {
     const values = {
         title: 'Blue denim jacket',
-        price: '28.50',
-        forSale: 'true',
-        forRent: 'true',
+        salePrice: '28.50',
+        rentPricePerDay: '9',
+        saleVisibility: 'public',
+        rentVisibility: 'friends',
+        depositAmount: '20',
+        cleaningFee: '5',
+        minRentalDays: '3',
+        maxRentalDays: '10',
+        bufferDays: '1',
+        retailValue: '120',
+        measurements: JSON.stringify({ chest: '40', length: 26.5 }),
+        fitNotes: "I'm 5'7\" and usually a medium; fits true to size.",
+        prohibitedItemsConfirmed: 'true',
         itemCondition: 'excellent',
         size: 'Medium',
         description: 'A structured denim jacket in excellent condition.',
@@ -67,14 +78,7 @@ test.before(async () => {
         '/api/profile/listings',
         listingsRouter(
             database,
-            {
-                requireUser: [
-                    (req, res, next) => {
-                        req.currentUser = { email: req.headers['x-test-user'] };
-                        next();
-                    },
-                ],
-            },
+            testAuth,
             {
                 imageUpload: createImageUpload(uploadsPath),
                 uploadsPath,
@@ -102,7 +106,9 @@ test('a seller can save an incomplete draft', async () => {
         method: 'POST',
         body: listingForm({
             title: '',
-            price: '',
+            salePrice: '',
+            rentPricePerDay: '',
+            prohibitedItemsConfirmed: 'false',
             description: '',
             categories: '[]',
             status: 'draft',
@@ -137,6 +143,19 @@ test('a seller can publish, edit, archive, and delete a listing with a real imag
     const created = (await createResponse.json()).listing;
     assert.equal(created.listing_status, 'published');
     assert.equal(created.images.length, 1);
+    assert.equal(created.sale_price, 28.5);
+    assert.equal(created.rent_price_per_day, 9);
+    assert.equal(created.sale_visibility, 'public');
+    assert.equal(created.rent_visibility, 'friends');
+    assert.equal(created.min_rental_days, 3);
+    assert.equal(created.max_rental_days, 10);
+    assert.equal(created.buffer_days, 1);
+    assert.equal(created.deposit_amount, 20);
+    assert.equal(created.cleaning_fee, 5);
+    assert.equal(created.retail_value, 120);
+    assert.deepEqual(created.measurements, { chest: 40, length: 26.5 });
+    assert.match(created.fit_notes, /true to size/);
+    assert.ok(created.prohibited_items_confirmed_at);
     assert.ok(fs.existsSync(storedImagePath(created.images[0], uploadsPath)));
 
     const updateForm = listingForm({
@@ -186,6 +205,46 @@ test('a seller can publish, edit, archive, and delete a listing with a real imag
     );
     assert.equal(deleteResponse.status, 204);
     assert.equal(fs.existsSync(storedImagePath(created.images[0], uploadsPath)), false);
+});
+
+test('publishing enforces prices, rental lengths, and the prohibited-items confirmation', async () => {
+    const cases = [
+        [{ prohibitedItemsConfirmed: 'false' }, /prohibited items/i],
+        [{ salePrice: '' }, /sale price/i],
+        [{ rentPricePerDay: '' }, /daily rental price/i],
+        [{ minRentalDays: '1' }, /at least 2 days/i],
+        [{ minRentalDays: '5', maxRentalDays: '4' }, /maximum rental length/i],
+        [{ rentVisibility: 'off', saleVisibility: 'off' }, /rent, for sale, or both/i],
+        [{ saleLocalPickup: 'false', saleShips: 'false' }, /local pickup, shipping/i],
+        [{ rentVisibility: 'everyone' }, /who can see/i],
+        [{ measurements: JSON.stringify({ chest: 'wide' }) }, /chest in inches/i],
+    ];
+    for (const [overrides, message] of cases) {
+        const form = listingForm(overrides);
+        form.append('images', new Blob([VALID_PNG], { type: 'image/png' }), 'jacket.png');
+        const response = await request('/api/profile/listings', 'user1@email.com', {
+            method: 'POST',
+            body: form,
+        });
+        assert.equal(response.status, 400, JSON.stringify(overrides));
+        assert.match((await response.json()).error, message);
+    }
+});
+
+test('a draft without the confirmation cannot be published from the closet', async () => {
+    const form = listingForm({ prohibitedItemsConfirmed: 'false', status: 'draft' });
+    form.append('images', new Blob([VALID_PNG], { type: 'image/png' }), 'jacket.png');
+    const created = await request('/api/profile/listings', 'user1@email.com', { method: 'POST', body: form });
+    assert.equal(created.status, 201);
+    const { listing } = await created.json();
+
+    const publish = await request(`/api/profile/listings/${listing.post_id}/status`, 'user1@email.com', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'published' }),
+    });
+    assert.equal(publish.status, 400);
+    assert.match((await publish.json()).error, /prohibited items/i);
 });
 
 test('an uploaded file must contain valid image data', async () => {

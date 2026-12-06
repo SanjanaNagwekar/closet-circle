@@ -5,13 +5,15 @@ import SiteHeader from '../components/SiteHeader';
 import Icon, { type IconName } from '../components/ui/Icon';
 import PageHeader from '../components/ui/PageHeader';
 
-export type AccountSection = 'closet' | 'orders' | 'sales' | 'rentals';
+export type AccountSection = 'closet' | 'orders' | 'sales' | 'rentals' | 'friends' | 'settings';
 
 const NAV: { section: AccountSection; href: string; label: string; icon: IconName }[] = [
   { section: 'closet', href: '/profile', label: 'My closet', icon: 'closet' },
   { section: 'orders', href: '/profile/order-history', label: 'Orders', icon: 'bag' },
   { section: 'sales', href: '/profile/seller-history', label: 'Sales', icon: 'tag' },
   { section: 'rentals', href: '/profile/rentals', label: 'Rentals', icon: 'calendar' },
+  { section: 'friends', href: '/profile/friends', label: 'Friends', icon: 'users' },
+  { section: 'settings', href: '/profile/settings', label: 'Settings', icon: 'settings' },
 ];
 
 interface AccountShellProps {
