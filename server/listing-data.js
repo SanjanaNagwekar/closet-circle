@@ -77,6 +77,8 @@ function rentSummary(row, relation) {
     return {
         price_per_day: row.rent_price_per_day,
         visibility: row.rent_visibility,
+        min_rental_days: row.min_rental_days,
+        max_rental_days: row.max_rental_days,
     };
 }
 
@@ -136,8 +138,6 @@ function toListingDetail(row, lister) {
             ...rent,
             deposit_amount: row.deposit_amount,
             cleaning_fee: row.cleaning_fee,
-            min_rental_days: row.min_rental_days,
-            max_rental_days: row.max_rental_days,
             buffer_days: row.buffer_days,
         },
         sale: sale && {

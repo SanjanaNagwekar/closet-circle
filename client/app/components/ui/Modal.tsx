@@ -31,6 +31,7 @@ export default function Modal({
   dismissible = true,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const pressedBackdropRef = useRef(false);
   const titleId = useId();
   const descriptionId = useId();
 
@@ -43,7 +44,10 @@ export default function Modal({
     } else if (!open && dialog.open) {
       dialog.close();
     }
-    if (!open) document.body.classList.remove('ui-scroll-locked');
+    // Keep the page locked while another modal is still open underneath.
+    if (!open && !document.querySelector('dialog.ui-modal[open]')) {
+      document.body.classList.remove('ui-scroll-locked');
+    }
   }, [open]);
 
   useEffect(() => () => document.body.classList.remove('ui-scroll-locked'), []);
@@ -54,15 +58,20 @@ export default function Modal({
       aria-labelledby={titleId}
       className={`ui-modal ui-modal--${size}${sheetOnMobile ? ' ui-modal--sheet' : ''}`}
       onCancel={(event) => {
-        // Escape key. Keep React state as the source of truth.
+        // Escape key. Keep React state as the source of truth. Backing out
+        // of a file picker inside the modal fires a bubbling `cancel` too,
+        // which must not close the modal.
+        if (event.target !== dialogRef.current) return;
         event.preventDefault();
         if (dismissible) onClose();
       }}
       onClick={(event) => {
         // A click on the dialog element itself (not its contents) is a click
-        // on the backdrop.
-        if (dismissible && event.target === dialogRef.current) onClose();
+        // on the backdrop. It has to start there as well, so dragging a text
+        // selection past the edge does not close the modal.
+        if (dismissible && pressedBackdropRef.current && event.target === dialogRef.current) onClose();
       }}
+      onPointerDown={(event) => { pressedBackdropRef.current = event.target === dialogRef.current; }}
       ref={dialogRef}
     >
       {open ? (

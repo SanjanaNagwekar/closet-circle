@@ -66,7 +66,7 @@ export default function ItemPage({ id }: { id: string }) {
         setImageIndex(0);
       })
       .catch((error) => setLoadError(error.message));
-  }, [id, user]);
+  }, [id]);
 
   useEffect(() => {
     if (!user || !listing || listing.viewer.relation === 'owner') return;

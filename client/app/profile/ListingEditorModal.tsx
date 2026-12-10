@@ -1,9 +1,10 @@
 'use client';
 
-import { ChangeEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 
 import { MEASUREMENT_FIELDS, priceSummary, type Visibility, visibilitySummary } from '@/lib/listings';
+import ConfirmDialog from '../components/ui/ConfirmDialog';
 import Icon from '../components/ui/Icon';
 import Modal from '../components/ui/Modal';
 import Tabs from '../components/ui/Tabs';
@@ -162,13 +163,35 @@ export default function ListingEditorModal({
   const [listing, setListing] = useState<ListingEditorValues>(() => emptyListing(defaults));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Whether anything has been changed since the editor opened.
+  const touchedRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
-    setListing(initialListing ? { ...initialListing, newImages: [] } : emptyListing(defaults));
+    touchedRef.current = false;
+    setListing(initialListing ? { ...initialListing, newImages: [] } : emptyListing());
     setErrors({});
     setSubmitError('');
+    setConfirmDiscard(false);
+  }, [initialListing, open]);
+
+  // Defaults can load after the editor opens. They must never replace work
+  // that has already been started.
+  useEffect(() => {
+    if (!open || initialListing || !defaults || touchedRef.current) return;
+    setListing((current) => ({
+      ...current,
+      rentVisibility: defaults.rent_visibility,
+      saleVisibility: defaults.sale_visibility,
+    }));
   }, [initialListing, defaults, open]);
+
+  const requestClose = () => {
+    if (touchedRef.current) setConfirmDiscard(true);
+    else onClose();
+  };
 
   const newImagePreviews = useMemo(
     () => listing.newImages.map((file) => URL.createObjectURL(file)),
@@ -177,6 +200,7 @@ export default function ListingEditorModal({
   useEffect(() => () => newImagePreviews.forEach((url) => URL.revokeObjectURL(url)), [newImagePreviews]);
 
   const update = <K extends keyof ListingEditorValues>(field: K, value: ListingEditorValues[K]) => {
+    touchedRef.current = true;
     setListing((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: '' }));
   };
@@ -199,7 +223,12 @@ export default function ListingEditorModal({
     const nextErrors = status === 'published' ? validateForPublishing(listing) : {};
     if (Object.values(nextErrors).some(Boolean)) {
       setErrors(nextErrors);
-      setSubmitError('Fix the highlighted fields to publish, or save a draft for later.');
+      const messages = Object.values(nextErrors).filter(Boolean);
+      setSubmitError(`Before you publish: ${messages.join('. ')}. You can also save a draft for later.`);
+      // Bring the first problem into view; the form is longer than the screen.
+      window.requestAnimationFrame(() => {
+        formRef.current?.querySelector('.ui-field__error')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
       return;
     }
     setSubmitError('');
@@ -219,28 +248,29 @@ export default function ListingEditorModal({
   });
 
   return (
+    <>
     <Modal
       description="Save an unfinished draft any time. Publishing checks that everything a renter or buyer needs is filled in."
       dismissible={!isSaving}
       footer={(
         <>
-          <button className="ui-button ui-button--ghost" disabled={isSaving} onClick={onClose} type="button">Cancel</button>
+          <button className="ui-button ui-button--ghost" disabled={isSaving} onClick={requestClose} type="button">Cancel</button>
           <button className="ui-button ui-button--ghost" disabled={isSaving} onClick={() => submit('draft')} type="button">Save draft</button>
           <button className="ui-button ui-button--primary" disabled={isSaving} onClick={() => submit('published')} type="button">
             {isSaving ? 'Saving…' : isEditing ? 'Save and publish' : 'Publish listing'}
           </button>
         </>
       )}
-      onClose={onClose}
+      onClose={requestClose}
       open={open}
       size="lg"
       title={isEditing ? 'Edit listing' : 'Create a listing'}
     >
-      <form className="listing-editor" onSubmit={(event) => event.preventDefault()}>
+      <form className="listing-editor" ref={formRef} onSubmit={(event) => event.preventDefault()}>
         <section className="listing-editor__section">
           <h3>Photos</h3>
           <p>Show the actual item, including any flaws. Up to five JPEG, PNG, or WebP photos, 5 MB each.</p>
-          <input accept="image/jpeg,image/png,image/webp" aria-label="Add photos" multiple onChange={handleImages} type="file" />
+          <input accept="image/jpeg,image/png,image/webp" className="ui-file-input" aria-label="Add photos" multiple onChange={handleImages} type="file" />
           {errors.images ? <span className="ui-field__error">{errors.images}</span> : null}
           {listing.existingImages.length + newImagePreviews.length > 0 ? (
             <div className="listing-editor__photos">
@@ -437,5 +467,19 @@ export default function ListingEditorModal({
         {submitError ? <p className="listing-editor__error" role="alert">{submitError}</p> : null}
       </form>
     </Modal>
+    <ConfirmDialog
+      cancelLabel="Keep editing"
+      confirmLabel="Discard changes"
+      description="What you've entered since opening this listing will be lost. Save a draft to keep it."
+      onCancel={() => setConfirmDiscard(false)}
+      onConfirm={() => {
+        setConfirmDiscard(false);
+        onClose();
+      }}
+      open={open && confirmDiscard}
+      title="Discard your changes?"
+      tone="danger"
+    />
+    </>
   );
 }

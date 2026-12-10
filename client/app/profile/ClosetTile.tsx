@@ -87,9 +87,11 @@ export default function ClosetTile({ listing, onEdit, onPublish, onArchive, onDe
             {renting ? <span className="closet-tile__price">Rent {formatMoney(listing.rentPrice)}/day</span> : null}
           </div>
         ) : null}
-        <p className="closet-tile__visibility">
-          <Icon name="eye" size={13} /> {visibilitySummary(listing.rentVisibility, listing.saleVisibility)}
-        </p>
+        {listing.sold ? null : (
+          <p className="closet-tile__visibility">
+            <Icon name="eye" size={13} /> {visibilitySummary(listing.rentVisibility, listing.saleVisibility)}
+          </p>
+        )}
       </div>
     </article>
   );

@@ -14,6 +14,8 @@ export interface ListingLister {
 export interface RentOption {
   price_per_day: number;
   visibility: Visibility;
+  min_rental_days: number;
+  max_rental_days: number;
 }
 
 export interface SaleOption {
@@ -54,8 +56,6 @@ export interface ListingDetail {
   rent: (RentOption & {
     deposit_amount: number | null;
     cleaning_fee: number | null;
-    min_rental_days: number;
-    max_rental_days: number;
     buffer_days: number;
   }) | null;
   sale: (SaleOption & { local_pickup: boolean; ships: boolean }) | null;

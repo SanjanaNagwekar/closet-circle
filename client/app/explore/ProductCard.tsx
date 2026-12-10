@@ -187,7 +187,7 @@ export default function ProductCard({ product, initialFav = false, onFavoriteCha
             onClick={startRental}
             type="button"
           >
-            {variant === 'card' ? `Rent · ${formatMoney(product.rentPrice)}/day` : 'Choose rental dates'}
+            {variant === 'card' ? 'Rent' : 'Choose rental dates'}
           </button>
         ) : null}
       </>
@@ -310,6 +310,8 @@ export default function ProductCard({ product, initialFav = false, onFavoriteCha
       {canRent ? (
         <RentalDateModal
           isSaving={isAdding}
+          maxDays={product.maxRentalDays}
+          minDays={product.minRentalDays}
           onClose={() => setRentalModalOpen(false)}
           onConfirm={(startDate, endDate) => addToCart('rental', startDate, endDate)}
           open={rentalModalOpen}

@@ -266,7 +266,7 @@ export default function ExplorePage() {
             </div>
             <label className="explore-search">
               <span className="ui-visually-hidden">Search listings</span>
-              <input onChange={(event) => setSearchInput(event.target.value)} placeholder="Search titles and descriptions" type="search" value={searchInput} />
+              <input onChange={(event) => setSearchInput(event.target.value)} placeholder="Search listings" type="search" value={searchInput} />
             </label>
           </div>
 

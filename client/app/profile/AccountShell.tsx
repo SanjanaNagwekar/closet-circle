@@ -1,3 +1,6 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 
 import SiteFooter from '../components/SiteFooter';
@@ -27,13 +30,24 @@ interface AccountShellProps {
 // Shared frame for every account page: site header, page title, section
 // navigation (a sidebar on desktop, a scrolling row on phones), and footer.
 export default function AccountShell({ active, title, description, actions, children }: AccountShellProps) {
+  const navRef = useRef<HTMLElement>(null);
+
+  // On phones the section links scroll sideways; keep the current one in view.
+  useEffect(() => {
+    const nav = navRef.current;
+    const current = nav?.querySelector<HTMLElement>('.is-active');
+    if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
+    const offset = current.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+    nav.scrollLeft += offset - (nav.clientWidth - current.offsetWidth) / 2;
+  }, [active]);
+
   return (
     <div className="account-shell">
       <SiteHeader />
       <div className="account-shell__inner">
         <PageHeader actions={actions} description={description} eyebrow="Your account" title={title} />
         <div className="account-shell__layout">
-          <nav aria-label="Account" className="account-nav">
+          <nav aria-label="Account" className="account-nav" ref={navRef}>
             {NAV.map((item) => (
               <Link
                 aria-current={item.section === active ? 'page' : undefined}

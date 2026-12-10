@@ -924,7 +924,11 @@ a.marketplace-card__unavailable { display: block; color: var(--navy); text-decor
 .listing-editor__section:first-child { padding-top: 0; border-top: 0; }
 .listing-editor__section > h3 { margin: 0; color: var(--ink); font-size: 1rem; font-weight: 700; }
 .listing-editor__section > p { margin: -8px 0 0; color: var(--muted); font-size: .84rem; line-height: 1.5; }
-.listing-editor__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
+.listing-editor__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: start; gap: 14px; }
+.ui-file-input { width: 100%; font-size: .86rem; color: var(--muted); }
+.ui-file-input::file-selector-button { margin-right: 12px; min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 999px; color: var(--navy); background: var(--surface); font-size: .86rem; font-weight: 700; cursor: pointer; }
+/* Long forms keep their buttons in reach. */
+.ui-modal--lg .ui-modal__footer { position: sticky; bottom: -24px; z-index: 5; margin: 24px -24px -24px; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--white); }
 .ui-field { display: grid; gap: 6px; color: var(--ink); font-size: .84rem; font-weight: 650; }
 .ui-field input, .ui-field select, .ui-field textarea { width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: .92rem; font-weight: 400; }
 .ui-field textarea { min-height: 110px; resize: vertical; }
@@ -950,6 +954,11 @@ a.marketplace-card__unavailable { display: block; color: var(--navy); text-decor
 @media (max-width: 900px) {
   .item-page { grid-template-columns: 1fr; gap: 26px; }
   .item-gallery { position: static; }
+}
+
+@media (max-width: 760px) {
+  .ui-modal--lg.ui-modal--sheet .ui-modal__footer { bottom: calc(-20px - env(safe-area-inset-bottom)); flex-direction: row; margin: 20px -20px calc(-20px - env(safe-area-inset-bottom)); padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); }
+  .ui-modal--lg.ui-modal--sheet .ui-modal__footer .ui-button { flex: 1; width: auto; padding: 10px 8px; font-size: .84rem; }
 }
 
 @media (max-width: 640px) {
