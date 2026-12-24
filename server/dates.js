@@ -62,11 +62,58 @@ function isCalendarDate(value) {
     return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+// The YYYY-MM-DD date `days` after (or before, if negative) `date`.
+function addDays(date, days) {
+    const shifted = new Date(`${date}T00:00:00Z`);
+    shifted.setUTCDate(shifted.getUTCDate() + days);
+    return shifted.toISOString().slice(0, 10);
+}
+
+// The instant a calendar date begins (midnight) in the given timezone.
+function startOfCalendarDate(date, timeZone = appTimeZone()) {
+    const utcMidnight = Date.parse(`${date}T00:00:00Z`);
+    // How far the zone's wall clock is ahead of UTC at an instant.
+    const offsetAt = (instant) => {
+        const parts = Object.fromEntries(
+            new Intl.DateTimeFormat('en-US', {
+                timeZone,
+                hourCycle: 'h23',
+                year: 'numeric',
+                month: 'numeric',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: 'numeric',
+                second: 'numeric',
+            }).formatToParts(instant).map((part) => [part.type, Number(part.value)]),
+        );
+        const wallClock = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+        return wallClock - instant;
+    };
+    // The offset can differ between the guess and the answer around a
+    // daylight saving change, so apply it twice.
+    const guess = utcMidnight - offsetAt(utcMidnight);
+    return new Date(utcMidnight - offsetAt(guess));
+}
+
+// SQLite's CURRENT_TIMESTAMP format ("2026-07-10 05:30:00", in UTC), for
+// instants such as an expiry. Never use it for "today".
+function toTimestamp(instant) {
+    return instant.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function fromTimestamp(timestamp) {
+    return new Date(`${timestamp.replace(' ', 'T')}Z`);
+}
+
 module.exports = {
     DEFAULT_APP_TIMEZONE,
+    addDays,
     appTimeZone,
     calendarDateInTimeZone,
     calendarDaysInclusive,
+    fromTimestamp,
     isCalendarDate,
+    startOfCalendarDate,
+    toTimestamp,
     today,
 };

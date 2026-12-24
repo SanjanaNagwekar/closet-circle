@@ -1,80 +1,27 @@
 const express = require('express');
-const { all, exec, get, run } = require('../database');
-const { calendarDaysInclusive, isCalendarDate, today } = require('../dates');
-const { calendarDateSchema, idSchema, validate, z } = require('../validation');
+const { all, get, run, transaction } = require('../database');
+const { asyncRoute, httpError } = require('../http');
+const { idSchema, validate, z } = require('../validation');
 const {
     canBuy,
-    canRent,
     canViewListing,
     loadListingForViewer,
     removeUnreachableCartItems,
 } = require('../access-policy');
 
+// The cart holds things to buy. Rentals are requested from the item page
+// (routes/bookings.js).
+
 const INVALID_CART_OPTION = 'Choose a valid listing and cart option';
-const INVALID_DATES = 'Choose valid rental dates';
-// Rentals cover at least two calendar days: one for pickup, one for drop-off.
-const MIN_RENTAL_DAYS = 2;
 
 const addItemSchema = z.object({
     postId: idSchema(INVALID_CART_OPTION),
-    intent: z.enum(['purchase', 'rental'], { error: INVALID_CART_OPTION }).default('purchase'),
-    startDate: calendarDateSchema(INVALID_DATES).optional(),
-    endDate: calendarDateSchema(INVALID_DATES).optional(),
-}).superRefine((body, context) => {
-    if (body.intent === 'rental' && (!body.startDate || !body.endDate)) {
-        context.addIssue({ code: 'custom', message: INVALID_DATES, path: ['startDate'] });
-    }
+    intent: z.literal('purchase', { error: 'Rentals are requested from the item page' }).default('purchase'),
 });
 
 const postIdParams = z.object({
     postId: idSchema('Cart item not found'),
 });
-
-function asyncRoute(handler) {
-    return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
-}
-
-function httpError(statusCode, message) {
-    const error = new Error(message);
-    error.statusCode = statusCode;
-    return error;
-}
-
-// `todayDate` is today's calendar date in the app timezone (see dates.js).
-// The listing may set a longer minimum and a maximum; the app-wide minimum
-// of two days always applies.
-function parseRentalDates(startDate, endDate, todayDate, listing = {}) {
-    if (!isCalendarDate(startDate) || !isCalendarDate(endDate)) {
-        throw httpError(400, INVALID_DATES);
-    }
-    if (startDate < todayDate) throw httpError(400, 'Rental start date cannot be in the past');
-    if (endDate < startDate) throw httpError(400, 'Rental end date must be on or after the start date');
-    const days = calendarDaysInclusive(startDate, endDate);
-    const minDays = Math.max(MIN_RENTAL_DAYS, listing.min_rental_days || MIN_RENTAL_DAYS);
-    if (days < minDays) {
-        throw httpError(400, minDays === MIN_RENTAL_DAYS
-            ? `Rentals are at least ${MIN_RENTAL_DAYS} days, to allow for pickup and drop-off`
-            : `This item can be rented for at least ${minDays} days`);
-    }
-    if (listing.max_rental_days && days > listing.max_rental_days) {
-        throw httpError(400, `This item can be rented for at most ${listing.max_rental_days} days`);
-    }
-    return { startDate, endDate };
-}
-
-async function hasApprovedConflict(db, postId, startDate, endDate) {
-    return get(
-        db,
-        `SELECT rental_id
-         FROM Rental_Request
-         WHERE post_id = ?
-           AND status = 'approved'
-           AND start_date <= ?
-           AND end_date >= ?
-         LIMIT 1`,
-        [postId, endDate, startDate],
-    );
-}
 
 async function hasApprovedRental(db, postId) {
     return get(
@@ -121,14 +68,10 @@ async function cartItems(db, transactionId) {
         db,
         `SELECT P.post_id, P.owner_id, P.title, P.description, P.item_condition,
                 P.size, P.listing_status,
-                TL.intent, TL.rental_start_date, TL.rental_end_date,
-                COALESCE(
-                    TL.unit_price,
-                    CASE WHEN TL.intent = 'rental' THEN P.rent_price_per_day ELSE P.sale_price END
-                ) AS price
+                COALESCE(TL.unit_price, P.sale_price) AS price
          FROM Transaction_Listing TL
          JOIN Post P ON P.post_id = TL.post_id
-         WHERE TL.transaction_id = ?
+         WHERE TL.transaction_id = ? AND TL.intent = 'purchase'
          ORDER BY P.title`,
         [transactionId],
     );
@@ -144,9 +87,9 @@ async function cartItems(db, transactionId) {
     return items;
 }
 
-// The shopper must be allowed to rent or buy the listing under the access
-// policy. Listings hidden from them get the same 404 as missing ones.
-function validateAvailableListing(listing, intent) {
+// The shopper must be allowed to buy the listing under the access policy.
+// Listings hidden from them get the same 404 as missing ones.
+function validateAvailableListing(listing) {
     const relation = listing?.viewer_relation;
     if (!canViewListing(listing, relation) || (relation !== 'owner' && listing.listing_status !== 'published')) {
         throw httpError(404, 'This listing is no longer available');
@@ -154,21 +97,16 @@ function validateAvailableListing(listing, intent) {
     if (relation === 'owner') {
         throw httpError(400, 'You cannot add your own listing to your cart');
     }
-    if (intent === 'purchase' && listing.sold) {
+    if (listing.sold) {
         throw httpError(409, 'This item has already been sold');
     }
-    if (intent === 'purchase' && !canBuy(listing, relation)) {
+    if (!canBuy(listing, relation)) {
         throw httpError(409, 'This listing is not available for purchase');
-    }
-    if (intent === 'rental' && !canRent(listing, relation)) {
-        throw httpError(409, 'This listing is not available for rent');
     }
 }
 
-// `options.now` lets tests pin the clock; production uses the real time.
-module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
+module.exports = (db, { requireUser }) => {
     const router = express.Router();
-    const todayDate = () => today({ now: now() });
 
     router.get('/', ...requireUser, asyncRoute(async (req, res) => {
         const cart = await pendingCart(db, req.currentUser.email);
@@ -185,58 +123,25 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
     }));
 
     router.post('/items', ...requireUser, validate({ body: addItemSchema }), asyncRoute(async (req, res) => {
-        const { postId, intent } = req.body;
+        const { postId } = req.body;
 
-        await exec(db, 'BEGIN IMMEDIATE;');
-        try {
+        await transaction(db, async () => {
             const listing = await loadListingForViewer(db, postId, req.currentUser.email);
-            validateAvailableListing(listing, intent);
-            if (intent === 'purchase' && await hasApprovedRental(db, postId)) {
+            validateAvailableListing(listing);
+            if (await hasApprovedRental(db, postId)) {
                 throw httpError(409, 'This item is currently committed to a rental');
-            }
-            const rentalDates = intent === 'rental'
-                ? parseRentalDates(req.body.startDate, req.body.endDate, todayDate(), listing)
-                : { startDate: null, endDate: null };
-            if (
-                intent === 'rental'
-                && await hasApprovedConflict(
-                    db,
-                    postId,
-                    rentalDates.startDate,
-                    rentalDates.endDate,
-                )
-            ) {
-                throw httpError(409, 'This item is already booked for those dates');
             }
             const cart = await pendingCart(db, req.currentUser.email, true);
             await run(
                 db,
-                `INSERT INTO Transaction_Listing (
-                    transaction_id, post_id, intent, unit_price,
-                    rental_start_date, rental_end_date
-                 ) VALUES (?, ?, ?, ?, ?, ?)
+                `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price)
+                 VALUES (?, ?, 'purchase', ?)
                  ON CONFLICT(transaction_id, post_id)
-                 DO UPDATE SET intent = excluded.intent,
-                               unit_price = excluded.unit_price,
-                               rental_start_date = excluded.rental_start_date,
-                               rental_end_date = excluded.rental_end_date`,
-                [
-                    cart.transaction_id,
-                    postId,
-                    intent,
-                    intent === 'rental' ? listing.rent_price_per_day : listing.sale_price,
-                    rentalDates.startDate,
-                    rentalDates.endDate,
-                ],
+                 DO UPDATE SET intent = excluded.intent, unit_price = excluded.unit_price`,
+                [cart.transaction_id, postId, listing.sale_price],
             );
-            await exec(db, 'COMMIT;');
-            res.status(201).json({
-                message: intent === 'rental' ? 'Rental request added to cart' : 'Item added to cart',
-            });
-        } catch (error) {
-            await exec(db, 'ROLLBACK;');
-            throw error;
-        }
+        });
+        res.status(201).json({ message: 'Item added to cart' });
     }));
 
     router.delete('/items/:postId', ...requireUser, validate({ params: postIdParams }), asyncRoute(async (req, res) => {
@@ -257,97 +162,48 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
     }));
 
     router.post('/checkout', ...requireUser, asyncRoute(async (req, res) => {
-        await exec(db, 'BEGIN IMMEDIATE;');
-        try {
+        const order = await transaction(db, async () => {
             const cart = await pendingCart(db, req.currentUser.email);
-            // Items the shopper can no longer rent or buy (for example a
-            // listing changed to friends only) are removed, and the shopper
-            // is asked to review the cart before paying.
+            // Items the shopper can no longer buy (for example a listing
+            // changed to friends only) are removed, and the shopper is asked
+            // to review the cart before paying.
             const removedCount = await removeUnreachableCartItems(db, {
                 shopperEmail: req.currentUser.email,
             });
-            if (removedCount > 0) {
-                await exec(db, 'COMMIT;');
-                res.status(409).json({
-                    error: 'Some items in your cart are no longer available and were removed. Review your cart and try again.',
-                    removedCount,
-                });
-                return;
-            }
+            if (removedCount > 0) return { removedCount };
+
             const items = await cartItems(db, cart?.transaction_id);
             if (!cart || items.length === 0) throw httpError(400, 'Your cart is empty');
-            const checkoutDate = todayDate();
 
             for (const item of items) {
                 const listing = await loadListingForViewer(db, item.post_id, req.currentUser.email);
-                validateAvailableListing(listing, item.intent);
+                validateAvailableListing(listing);
                 if (item.price === null || item.price <= 0) {
                     throw httpError(409, `${item.title} no longer has a valid price`);
                 }
-                if (item.intent === 'purchase' && await hasApprovedRental(db, item.post_id)) {
+                if (await hasApprovedRental(db, item.post_id)) {
                     throw httpError(409, `${item.title} is currently committed to a rental`);
                 }
-                if (item.intent === 'rental') {
-                    const rentalDates = parseRentalDates(
-                        item.rental_start_date,
-                        item.rental_end_date,
-                        checkoutDate,
-                        listing,
-                    );
-                    if (await hasApprovedConflict(
-                        db,
-                        item.post_id,
-                        rentalDates.startDate,
-                        rentalDates.endDate,
-                    )) {
-                        throw httpError(409, `${item.title} is already booked for those dates`);
-                    }
-                }
             }
 
-            const purchaseIds = items
-                .filter((item) => item.intent === 'purchase')
-                .map((item) => item.post_id);
-            if (purchaseIds.length > 0) {
-                const placeholders = purchaseIds.map(() => '?').join(', ');
-                await run(
-                    db,
-                    `UPDATE Post
-                     SET listing_status = 'archived', updated_at = CURRENT_TIMESTAMP
-                     WHERE post_id IN (${placeholders})`,
-                    purchaseIds,
-                );
-                await run(
-                    db,
-                    `UPDATE Rental_Request
-                     SET status = 'declined', decision_at = CURRENT_TIMESTAMP,
-                         updated_at = CURRENT_TIMESTAMP
-                     WHERE status = 'pending'
-                       AND post_id IN (${placeholders})`,
-                    purchaseIds,
-                );
-            }
-
-            const rentalItems = items.filter((item) => item.intent === 'rental');
-            const purchaseCount = items.length - rentalItems.length;
-            for (const item of rentalItems) {
-                await run(
-                    db,
-                    `INSERT INTO Rental_Request (
-                        transaction_id, post_id, renter_email, seller_email,
-                        start_date, end_date, daily_rate
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                    [
-                        cart.transaction_id,
-                        item.post_id,
-                        req.currentUser.email,
-                        item.owner_id,
-                        item.rental_start_date,
-                        item.rental_end_date,
-                        item.price,
-                    ],
-                );
-            }
+            const postIds = items.map((item) => item.post_id);
+            const placeholders = postIds.map(() => '?').join(', ');
+            await run(
+                db,
+                `UPDATE Post
+                 SET listing_status = 'archived', updated_at = CURRENT_TIMESTAMP
+                 WHERE post_id IN (${placeholders})`,
+                postIds,
+            );
+            await run(
+                db,
+                `UPDATE Rental_Request
+                 SET status = 'declined', decision_at = CURRENT_TIMESTAMP,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE status = 'pending'
+                   AND post_id IN (${placeholders})`,
+                postIds,
+            );
 
             const checkout = await run(
                 db,
@@ -359,23 +215,17 @@ module.exports = (db, { requireUser }, { now = () => new Date() } = {}) => {
             if (checkout.changes !== 1) {
                 throw httpError(409, 'Your cart changed before checkout. Please try again');
             }
-            await exec(db, 'COMMIT;');
-            const message = purchaseCount > 0 && rentalItems.length > 0
-                ? 'Order placed and rental requests submitted'
-                : rentalItems.length > 0
-                    ? 'Rental request submitted'
-                    : 'Order placed successfully';
-            res.json({
-                message,
-                orderId: cart.transaction_id,
-                itemCount: items.length,
-                purchaseCount,
-                rentalRequestCount: rentalItems.length,
+            return { orderId: cart.transaction_id, itemCount: items.length };
+        });
+
+        if (order.removedCount) {
+            res.status(409).json({
+                error: 'Some items in your cart are no longer available and were removed. Review your cart and try again.',
+                removedCount: order.removedCount,
             });
-        } catch (error) {
-            await exec(db, 'ROLLBACK;');
-            throw error;
+            return;
         }
+        res.json({ message: 'Order placed successfully', ...order });
     }));
 
     return router;

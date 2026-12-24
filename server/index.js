@@ -47,6 +47,7 @@ app.use(security.helmet);
 app.use('/api', security.apiLimiter);
 
 var profileRouter = require("./routes/profile");
+const bookingsRouter = require('./routes/bookings');
 const cartRouter = require('./routes/cart');
 const listingsRouter = require('./routes/listings');
 const rentalsRouter = require('./routes/rentals');
@@ -88,6 +89,7 @@ app.use(
 );
 app.use("/api/profile", profileRouter(db, apiAuth));
 app.use('/api/friends', friendsRouter(db, apiAuth));
+app.use('/api', bookingsRouter(db, apiAuth));
 app.use('/api', marketplaceRouter(db, apiAuth));
 
 app.get('/health', (req, res) => {
@@ -188,7 +190,8 @@ app.get('/api/users/:publicId', asyncRoute(async (req, res) => {
 app.use(authErrorHandler);
 
 app.use((error, req, res, next) => {
-    console.error(error);
+    // Refusals like "not found" are part of normal use.
+    if (!error.statusCode || error.statusCode >= 500) console.error(error);
     res.status(error.statusCode || 500).json({
         error: error.statusCode ? error.message : 'Internal server error',
     });

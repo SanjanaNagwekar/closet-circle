@@ -43,7 +43,3 @@ export function addDays(date: string, days: number): string {
   shifted.setUTCDate(shifted.getUTCDate() + days);
   return shifted.toISOString().slice(0, 10);
 }
-
-// Rentals cover at least two calendar days: one for pickup, one for return.
-// The API enforces the same minimum (server/routes/cart.js).
-export const MIN_RENTAL_DAYS = 2;

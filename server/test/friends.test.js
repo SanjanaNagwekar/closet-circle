@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { closeDatabase, get, initializeDatabase, openDatabase, run } = require('../database');
-const { insertListing, startTestApp } = require('./helpers');
+const { insertListing, sendRentalRequest, startTestApp } = require('./helpers');
 
 const VALID_PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nHQAAAAASUVORK5CYII=',
@@ -40,18 +40,9 @@ async function status(as, other) {
 }
 
 async function requestRental(email, postId, startDate, endDate) {
-    const add = await app.request('/api/profile/cart/items', email, {
-        method: 'POST',
-        body: JSON.stringify({ postId, intent: 'rental', startDate, endDate }),
-    });
-    assert.equal(add.status, 201, `${email} add rental`);
-    const checkout = await app.request('/api/profile/cart/checkout', email, { method: 'POST' });
-    assert.equal(checkout.status, 200, `${email} checkout`);
-    return (await get(
-        db,
-        `SELECT rental_id FROM Rental_Request WHERE renter_email = ? AND post_id = ? ORDER BY rental_id DESC LIMIT 1`,
-        [email, postId],
-    )).rental_id;
+    const response = await sendRentalRequest(app.request, { postId, as: email, startDate, endDate });
+    assert.equal(response.status, 201, `${email} rental request`);
+    return (await response.json()).rental.rental_id;
 }
 
 test.before(async () => {
@@ -130,11 +121,10 @@ test('a one-way follow or a pending request grants no access to friends-only lis
         owner: 'ana@example.com', title: 'Friends-only coat', rent: 'friends', sale: 'friends',
     });
     assert.equal((await app.request(`/api/listings/${postId}`, 'ben@example.com')).status, 404);
-    const add = await app.request('/api/profile/cart/items', 'ben@example.com', {
-        method: 'POST',
-        body: JSON.stringify({ postId, intent: 'rental', startDate: '2099-04-01', endDate: '2099-04-03' }),
+    const rent = await sendRentalRequest(app.request, {
+        postId, as: 'ben@example.com', startDate: '2099-04-01', endDate: '2099-04-03',
     });
-    assert.equal(add.status, 404);
+    assert.equal(rent.status, 404);
 
     const { incoming } = await (await app.request('/api/friends', 'ana@example.com')).json();
     const fromBen = incoming.find((entry) => entry.person.public_id === people['ben@example.com']);
@@ -147,6 +137,9 @@ test('removing a friend removes access but keeps accepted rentals', async () => 
     const postId = await insertListing(db, {
         owner: 'ana@example.com', title: 'Friends-only dress', rent: 'friends', sale: 'off',
     });
+    const forSale = await insertListing(db, {
+        owner: 'ana@example.com', title: 'Friends-only shoes', rent: 'off', sale: 'friends',
+    });
     const accepted = await requestRental('ben@example.com', postId, '2099-05-01', '2099-05-03');
     const pending = await requestRental('ben@example.com', postId, '2099-06-01', '2099-06-03');
     const approve = await app.request(`/api/profile/rentals/${accepted}/status`, 'ana@example.com', {
@@ -155,10 +148,11 @@ test('removing a friend removes access but keeps accepted rentals', async () => 
     });
     assert.equal(approve.status, 200);
     // Something still sitting in Ben's cart.
-    await app.request('/api/profile/cart/items', 'ben@example.com', {
+    const inCart = await app.request('/api/profile/cart/items', 'ben@example.com', {
         method: 'POST',
-        body: JSON.stringify({ postId, intent: 'rental', startDate: '2099-07-01', endDate: '2099-07-03' }),
+        body: JSON.stringify({ postId: forSale }),
     });
+    assert.equal(inCart.status, 201);
 
     const removed = await app.request(`/api/friends/${people['ana@example.com']}`, 'ben@example.com', { method: 'DELETE' });
     assert.equal(removed.status, 204);
@@ -169,7 +163,7 @@ test('removing a friend removes access but keeps accepted rentals', async () => 
     assert.equal(statusOf(accepted), 'approved');
     assert.equal(statusOf(pending), 'declined');
     const { cart } = await (await app.request('/api/profile/cart', 'ben@example.com')).json();
-    assert.equal(cart.some((item) => item.post_id === postId), false);
+    assert.deepEqual(cart, []);
 });
 
 test('changing a listing to friends only declines pending requests from non-friends', async () => {

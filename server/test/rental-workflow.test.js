@@ -3,13 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const express = require('express');
 
 const { closeDatabase, get, initializeDatabase, openDatabase, run } = require('../database');
 const { today } = require('../dates');
-const cartRouter = require('../routes/cart');
-const rentalsRouter = require('../routes/rentals');
-const profileRouter = require('../routes/profile');
+const { sendRentalRequest, startTestApp } = require('./helpers');
 
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'closet-circle-rentals-'));
 const TEST_DATABASE_PATH = path.join(TEST_DATA_DIR, 'closet-circle.db');
@@ -18,41 +15,20 @@ const END_DATE = '2099-07-13';
 const LATER_START_DATE = '2099-07-20';
 const LATER_END_DATE = '2099-07-22';
 
-let baseUrl;
+let app;
 let database;
 let listing;
 let renterOneRequestId;
 let renterTwoRequestId;
 let laterRequestId;
-let server;
 
-function request(pathname, email, options = {}) {
-    return fetch(`${baseUrl}${pathname}`, {
-        ...options,
-        headers: {
-            'content-type': 'application/json',
-            'x-test-user': email,
-            ...options.headers,
-        },
-    });
+function request(...parameters) {
+    return app.request(...parameters);
 }
 
-async function addAndCheckoutRental(email, startDate = START_DATE, endDate = END_DATE) {
-    const addResponse = await request('/api/profile/cart/items', email, {
-        method: 'POST',
-        body: JSON.stringify({
-            postId: listing.post_id,
-            intent: 'rental',
-            startDate,
-            endDate,
-        }),
-    });
-    assert.equal(addResponse.status, 201);
-
-    const checkoutResponse = await request('/api/profile/cart/checkout', email, {
-        method: 'POST',
-    });
-    assert.equal(checkoutResponse.status, 200);
+async function requestRental(email, startDate = START_DATE, endDate = END_DATE) {
+    const response = await sendRentalRequest(request, { postId: listing.post_id, as: email, startDate, endDate });
+    assert.equal(response.status, 201);
 }
 
 test.before(async () => {
@@ -86,39 +62,19 @@ test.before(async () => {
     );
     await run(database, `UPDATE Post SET sale_visibility = 'public', sale_price = 40 WHERE post_id = ?`, [listing.post_id]);
 
-    const testAuth = {
-        requireUser: [
-            (req, res, next) => {
-                req.currentUser = { email: req.headers['x-test-user'] };
-                next();
-            },
-        ],
-    };
-    const app = express();
-    app.use(express.json());
-    app.use('/api/profile/cart', cartRouter(database, testAuth));
-    app.use('/api/profile/rentals', rentalsRouter(database, testAuth));
-    app.use('/api/profile', profileRouter(database, testAuth));
-    app.use((error, req, res, next) => {
-        res.status(error.statusCode || 500).json({ error: error.message });
-    });
-
-    server = await new Promise((resolve) => {
-        const listeningServer = app.listen(0, '127.0.0.1', () => resolve(listeningServer));
-    });
-    baseUrl = `http://127.0.0.1:${server.address().port}`;
+    app = await startTestApp(database, { uploadsPath: path.join(TEST_DATA_DIR, 'uploads') });
 });
 
 test.after(async () => {
-    if (server) await new Promise((resolve) => server.close(resolve));
+    if (app) await app.close();
     if (database) await closeDatabase(database);
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
 });
 
-test('rental checkout creates pending requests for overlapping dates', async () => {
-    await addAndCheckoutRental('renter-one@example.com');
-    await addAndCheckoutRental('renter-two@example.com');
-    await addAndCheckoutRental('renter-four@example.com', LATER_START_DATE, LATER_END_DATE);
+test('two renters can ask for overlapping dates', async () => {
+    await requestRental('renter-one@example.com');
+    await requestRental('renter-two@example.com');
+    await requestRental('renter-four@example.com', LATER_START_DATE, LATER_END_DATE);
 
     const renterOne = await get(
         database,
@@ -184,44 +140,12 @@ test('approving a request declines overlapping pending requests only', async () 
     assert.equal(later.status, 'pending');
 });
 
-test('a buyer cannot cancel a rental after seller approval', async () => {
-    const response = await request(
-        `/api/profile/rentals/${renterOneRequestId}/status`,
-        'renter-one@example.com',
-        {
-            method: 'PATCH',
-            body: JSON.stringify({ status: 'cancelled' }),
-        },
-    );
-    assert.equal(response.status, 409);
-    assert.match((await response.json()).error, /pending/i);
-});
-
-test('order history reports each rental request\'s current status', async () => {
-    const statusFor = async (email) => {
-        const response = await request('/api/profile/order-history/purchased', email);
-        assert.equal(response.status, 200);
-        const { orders } = await response.json();
-        assert.equal(JSON.stringify(orders).includes('@'), false);
-        return orders
-            .filter((order) => order.intent === 'rental' && order.post_id === listing.post_id)
-            .map((order) => [order.rental_start_date, order.rental_status]);
-    };
-
-    assert.deepEqual(await statusFor('renter-one@example.com'), [[START_DATE, 'approved']]);
-    assert.deepEqual(await statusFor('renter-two@example.com'), [[START_DATE, 'declined']]);
-    assert.deepEqual(await statusFor('renter-four@example.com'), [[LATER_START_DATE, 'pending']]);
-});
-
 test('rentals shorter than two days are rejected', async () => {
-    const response = await request('/api/profile/cart/items', 'renter-three@example.com', {
-        method: 'POST',
-        body: JSON.stringify({
-            postId: listing.post_id,
-            intent: 'rental',
-            startDate: '2099-08-01',
-            endDate: '2099-08-01',
-        }),
+    const response = await sendRentalRequest(request, {
+        postId: listing.post_id,
+        as: 'renter-three@example.com',
+        startDate: '2099-08-01',
+        endDate: '2099-08-01',
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /at least 2 days/i);
@@ -303,21 +227,18 @@ test('buyer and seller rental views are scoped to the authenticated user', async
 });
 
 test('past rental dates are rejected', async () => {
-    const response = await request('/api/profile/cart/items', 'renter-one@example.com', {
-        method: 'POST',
-        body: JSON.stringify({
-            postId: listing.post_id,
-            intent: 'rental',
-            startDate: '2020-01-01',
-            endDate: '2020-01-03',
-        }),
+    const response = await sendRentalRequest(request, {
+        postId: listing.post_id,
+        as: 'renter-one@example.com',
+        startDate: '2020-01-01',
+        endDate: '2020-01-03',
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /past/i);
 });
 
 test('a completed rental no longer blocks purchase and pending requests are declined', async () => {
-    await addAndCheckoutRental('renter-three@example.com');
+    await requestRental('renter-three@example.com');
 
     const addResponse = await request('/api/profile/cart/items', 'renter-two@example.com', {
         method: 'POST',

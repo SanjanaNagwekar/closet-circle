@@ -48,4 +48,4 @@ The browser may provide resource identifiers, but it does not provide trusted id
 
 Every response carries `helmet` security headers. Requests are rate limited in three tiers: all `/api` requests per IP address, authenticated writes per user, and image uploads per user. Write and upload limits are keyed by the verified user because most traffic arrives through the Next.js proxy, so many users share an IP address. Routes validate their params and bodies with `zod` schemas (`server/validation.js`) before any handler logic runs.
 
-Rental dates are calendar dates (`YYYY-MM-DD`). "Today" comes from `server/dates.js`, which uses the `APP_TIMEZONE` setting (default `America/Los_Angeles`) instead of the UTC date. The client mirrors this in `client/lib/dates.ts`.
+Rental dates are calendar dates (`YYYY-MM-DD`). "Today" comes from `server/dates.js`, which uses the `APP_TIMEZONE` setting (default `America/Los_Angeles`) instead of the UTC date. The client mirrors this in `client/lib/dates.ts`. The booking rules (availability, prices, expiry, and cancellation) are in `server/booking.js`.

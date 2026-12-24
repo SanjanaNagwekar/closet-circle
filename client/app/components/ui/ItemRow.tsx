@@ -1,9 +1,12 @@
 import Image from 'next/image';
+import Link from 'next/link';
 
 import Icon from './Icon';
 
 interface ItemRowProps {
   title: string;
+  // Makes the title a link, for example to the item page.
+  href?: string;
   image?: string;
   // Small line above the title, such as the other person's name.
   overline?: React.ReactNode;
@@ -19,7 +22,7 @@ interface ItemRowProps {
 
 // The one row layout for anything that is "an item plus its status": cart
 // items, orders, sales, and rental requests.
-export default function ItemRow({ title, image, overline, details, badge, amount, amountNote, actions }: ItemRowProps) {
+export default function ItemRow({ title, href, image, overline, details, badge, amount, amountNote, actions }: ItemRowProps) {
   return (
     <article className="ui-item-row">
       <div className="ui-item-row__media">
@@ -33,7 +36,7 @@ export default function ItemRow({ title, image, overline, details, badge, amount
         <div className="ui-item-row__heading">
           <div>
             {overline ? <p className="ui-item-row__overline">{overline}</p> : null}
-            <h3 className="ui-item-row__title">{title}</h3>
+            <h3 className="ui-item-row__title">{href ? <Link href={href}>{title}</Link> : title}</h3>
           </div>
           {badge}
         </div>

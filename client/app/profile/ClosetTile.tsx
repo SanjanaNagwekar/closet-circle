@@ -46,6 +46,9 @@ export default function ClosetTile({ listing, onEdit, onPublish, onArchive, onDe
   if (!listing.sold) {
     actions.push({ label: 'Edit listing', icon: 'edit', onSelect: onEdit });
     actions.push({ label: 'View item page', icon: 'external', onSelect: () => { window.location.href = itemHref(listing.id); } });
+    if (listing.rentVisibility !== 'off' && listing.status !== 'draft') {
+      actions.push({ label: 'Rental calendar', icon: 'calendar', onSelect: () => { window.location.href = `/profile/calendar/${listing.id}`; } });
+    }
     if (listing.status === 'published') {
       actions.push({ label: 'Archive', icon: 'archive', onSelect: onArchive });
     } else {

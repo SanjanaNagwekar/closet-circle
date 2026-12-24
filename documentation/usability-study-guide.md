@@ -39,7 +39,7 @@ Record:
 - Whether the participant completed the request without assistance.
 - Time from task start to submitted request.
 - Whether estimated price and dates were understood.
-- Whether the participant found the rental dashboard and correctly interpreted the status.
+- Whether the participant found the Requests page and correctly interpreted the status.
 - Hesitations, errors, backtracking, and questions.
 
 ## Observation table

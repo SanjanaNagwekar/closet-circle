@@ -40,9 +40,9 @@ Users can create profiles, browse and list clothing, save favorites, manage a sh
 - Clothing listings and product discovery
 - Trending and categorized marketplace listings
 - Favorites and wishlist management
-- Buyer-owned shopping carts with purchase and rental intent
+- Buyer-owned shopping carts
 - Atomic checkout with availability validation and order price snapshots
-- Date-based rental requests with seller approval, conflict prevention, cancellation, and completion
+- Rental booking calendar with buffer days and owner-blocked dates, full price breakdowns, and requests that expire after 24 hours
 - Buyer order history
 - Seller transaction history
 - Profile management

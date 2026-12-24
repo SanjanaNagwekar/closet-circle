@@ -5,18 +5,17 @@ import { usePathname } from 'next/navigation';
 
 type TabIcon = 'explore' | 'requests' | 'sell' | 'favorites' | 'profile';
 
-// "Requests" points at the rental dashboard until Phase 2 replaces it with a
-// Requests page. "Sell" opens the new-listing editor on the profile page.
+// "Sell" opens the new-listing editor on the profile page.
 const tabs: { href: string; label: string; icon: TabIcon; match: (path: string) => boolean }[] = [
   { href: '/explore', label: 'Explore', icon: 'explore', match: (path) => path.startsWith('/explore') },
-  { href: '/profile/rentals', label: 'Requests', icon: 'requests', match: (path) => path.startsWith('/profile/rentals') },
+  { href: '/profile/requests', label: 'Requests', icon: 'requests', match: (path) => path.startsWith('/profile/requests') },
   { href: '/profile?sell=1', label: 'Sell', icon: 'sell', match: () => false },
   { href: '/favorites', label: 'Favorites', icon: 'favorites', match: (path) => path.startsWith('/favorites') },
   {
     href: '/profile',
     label: 'Profile',
     icon: 'profile',
-    match: (path) => path === '/profile' || (path.startsWith('/profile/') && !path.startsWith('/profile/rentals')),
+    match: (path) => path === '/profile' || (path.startsWith('/profile/') && !path.startsWith('/profile/requests')),
   },
 ];
 

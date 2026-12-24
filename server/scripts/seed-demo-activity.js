@@ -3,9 +3,10 @@
 // Local development only. Fills a seeded database with realistic activity so
 // every page has something to show: full profiles, three extra members with
 // their own closets, friends and friend requests, favorites, drafts and archived listings,
-// completed purchases, carts with items, and rental requests in every state
-// (pending, approved and upcoming, active, return due, returned, declined,
-// cancelled). Rental dates are relative to today in APP_TIMEZONE.
+// completed purchases, carts with items, blocked-off dates, and rental
+// requests in every state (pending, expired, approved and upcoming, active,
+// return due, returned, declined, cancelled). Rental dates are relative to
+// today in APP_TIMEZONE.
 //
 // Run it after `npm run db:setup` (or on a database the API seeded). It
 // refuses to run in production and skips if it has already been applied.
@@ -20,7 +21,8 @@ const {
     resolveDatabasePath,
     run,
 } = require('../database');
-const { today } = require('../dates');
+const { quoteRental } = require('../booking');
+const { addDays, today } = require('../dates');
 
 const DEMO_DOMAIN = 'demo.closetcircle.test';
 
@@ -51,12 +53,6 @@ const SEED_BIOS = {
 
 function demoEmail(key) {
     return `${key}@${DEMO_DOMAIN}`;
-}
-
-function addDays(date, days) {
-    const shifted = new Date(`${date}T00:00:00Z`);
-    shifted.setUTCDate(shifted.getUTCDate() + days);
-    return shifted.toISOString().slice(0, 10);
 }
 
 // SQLite timestamp for a day relative to today, at a fixed time of day.
@@ -229,6 +225,51 @@ async function seedActivity(db, day) {
         count('purchases');
     }
 
+    // One rental request at the listing's current price. Pending requests
+    // were sent a few hours ago, so they have not expired yet.
+    const RENTAL_NOTES = [
+        'Hi! This would be perfect for a wedding I am going to. I can pick up any time after work.',
+        null,
+        'Is it alright if I collect it the evening before?',
+        null,
+    ];
+    let rentalCount = 0;
+    async function insertRental({ post, renter, owner, status, start, length, requestedOffset = 0, cancelledBy = null, late = 0 }) {
+        const end = addDays(start, length - 1);
+        const listing = await get(db, `SELECT * FROM Post WHERE post_id = ?`, [post.post_id]);
+        const quote = quoteRental(listing, start, end);
+        const requested = timestamp(addDays(day, requestedOffset), '10:15:00');
+        const decided = timestamp(addDays(day, Math.min(requestedOffset + 1, 0)), '08:45:00');
+        const result = await run(
+            db,
+            `INSERT INTO Rental_Request (
+                post_id, renter_email, seller_email, start_date, end_date,
+                rental_days, daily_rate, cleaning_fee, deposit_amount, total_amount, message, status,
+                expires_at, cancelled_by, late_cancellation, created_at, updated_at, decision_at, completed_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime(?, '+24 hours'), ?, ?, ?, ?, ?, ?)`,
+            [
+                post.post_id, renter, owner, start, end,
+                quote.days, quote.daily_rate, quote.cleaning_fee, quote.deposit_amount, quote.total,
+                RENTAL_NOTES[rentalCount % RENTAL_NOTES.length], status,
+                requested, cancelledBy, late, requested,
+                status === 'pending' ? requested : decided,
+                ['approved', 'declined', 'completed'].includes(status) ? decided : null,
+                status === 'completed' ? timestamp(addDays(end, 1), '12:00:00') : null,
+            ],
+        );
+        if (status === 'pending') {
+            const hoursAgo = 2 + (rentalCount % 5) * 4;
+            await run(
+                db,
+                `UPDATE Rental_Request
+                 SET created_at = datetime('now', ?), updated_at = datetime('now', ?), expires_at = datetime('now', ?, '+24 hours')
+                 WHERE rental_id = ?`,
+                [`-${hoursAgo} hours`, `-${hoursAgo} hours`, `-${hoursAgo} hours`, result.lastID],
+            );
+        }
+        rentalCount += 1;
+    }
+
     // Rental requests in every state. [renter, owner, status, start offset,
     // length in days, requested offset]
     const rentals = [
@@ -239,12 +280,15 @@ async function seedActivity(db, day) {
         [maya, joe, 'pending', 12, 2, 0],
         [maya, john, 'declined', 9, 3, -3],
         [maya, robert, 'cancelled', 15, 2, -2],
+        [maya, sally, 'expired', 24, 3, -2],
         [jordan, sally, 'approved', 3, 2, -2],
         [jordan, maya, 'pending', 8, 3, 0],
         [jordan, priya, 'completed', -21, 2, -25],
         [priya, maya, 'approved', 0, 3, -4],         // starts today
         [priya, jordan, 'pending', 20, 4, -1],
         [priya, sally, 'declined', 10, 2, -5],
+        [priya, maya, 'cancelled', 1, 3, -6],        // late cancellation
+        [jane, maya, 'expired', 26, 2, -3],
         [john, maya, 'completed', -14, 3, -18],
         [jane, priya, 'approved', 2, 2, -3],
         [mary, jordan, 'cancelled', 5, 2, -4],
@@ -259,32 +303,23 @@ async function seedActivity(db, day) {
         if (!post) {
             post = takePost(owner, 'rent');
             await syncFlags(post);
+            // Some owners charge a cleaning fee, take a deposit, or keep a
+            // day free between rentals.
+            if (rentalPosts.size % 2 === 0) {
+                await run(
+                    db,
+                    `UPDATE Post SET cleaning_fee = 6, deposit_amount = 25, buffer_days = 1, retail_value = 180 WHERE post_id = ?`,
+                    [post.post_id],
+                );
+            }
             rentalPosts.set(owner, post);
         }
         const start = addDays(day, startOffset);
-        const end = addDays(start, length - 1);
-        const requested = timestamp(addDays(day, requestedOffset), '10:15:00');
-        const decided = status === 'pending' ? null : timestamp(addDays(day, Math.min(requestedOffset + 1, 0)), '18:45:00');
-        const transactionId = await checkedOutTransaction(renter, addDays(day, requestedOffset));
-        await run(
-            db,
-            `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date)
-             VALUES (?, ?, 'rental', ?, ?, ?)`,
-            [transactionId, post.post_id, priceFor(post, 'rent'), start, end],
-        );
-        await run(
-            db,
-            `INSERT INTO Rental_Request (
-                transaction_id, post_id, renter_email, seller_email, start_date, end_date,
-                daily_rate, status, created_at, updated_at, decision_at, completed_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                transactionId, post.post_id, renter, owner, start, end, priceFor(post, 'rent'), status,
-                requested, decided || requested,
-                status === 'cancelled' ? null : decided,
-                status === 'completed' ? timestamp(addDays(end, 1), '12:00:00') : null,
-            ],
-        );
+        await insertRental({
+            post, renter, owner, status, start, length, requestedOffset,
+            cancelledBy: status === 'cancelled' ? 'renter' : null,
+            late: status === 'cancelled' && startOffset <= 2 ? 1 : 0,
+        });
         count(`rentals: ${status}`);
     }
 
@@ -294,38 +329,31 @@ async function seedActivity(db, day) {
     await syncFlags(contested);
     for (const [renter, startOffset, length] of [[mary, 14, 3], [joe, 15, 3], [richard, 22, 2]]) {
         const start = addDays(day, startOffset);
-        const transactionId = await checkedOutTransaction(renter, addDays(day, -1));
-        await run(
-            db,
-            `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date)
-             VALUES (?, ?, 'rental', ?, ?, ?)`,
-            [transactionId, contested.post_id, priceFor(contested, 'rent'), start, addDays(start, length - 1)],
-        );
-        await run(
-            db,
-            `INSERT INTO Rental_Request (transaction_id, post_id, renter_email, seller_email, start_date, end_date, daily_rate, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-            [transactionId, contested.post_id, renter, sally, start, addDays(start, length - 1), priceFor(contested, 'rent'),
-                timestamp(addDays(day, -1)), timestamp(addDays(day, -1))],
-        );
+        await insertRental({ post: contested, renter, owner: sally, status: 'pending', start, length });
         count('rentals: pending (overlapping, for auto-decline)');
     }
 
-    // Items waiting in carts.
-    const carts = [
-        [maya, robert, 'purchase'], [maya, mary, 'rental', 25, 3],
-        [jordan, john, 'purchase'], [priya, richard, 'rental', 30, 2],
-    ];
-    for (const [email, owner, intent, startOffset, length] of carts) {
-        const post = takePost(owner, intent === 'rental' ? 'rent' : 'sell');
-        await syncFlags(post);
-        const cart = await get(db, `SELECT transaction_id FROM Transactions WHERE email = ? AND status = 'pending'`, [email]);
-        const start = intent === 'rental' ? addDays(day, startOffset) : null;
+    // Dates the owner has blocked off on their calendar.
+    for (const [owner, startOffset, length] of [[maya, 33, 4], [sally, 40, 3], [jordan, 28, 2]]) {
+        const start = addDays(day, startOffset);
         await run(
             db,
-            `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price, rental_start_date, rental_end_date)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [cart.transaction_id, post.post_id, intent, priceFor(post, intent === 'rental' ? 'rent' : 'sell'), start, start ? addDays(start, length - 1) : null],
+            `INSERT INTO Owner_Blackout (post_id, start_date, end_date) VALUES (?, ?, ?)`,
+            [rentalPosts.get(owner).post_id, start, addDays(start, length - 1)],
+        );
+        count('blocked-off dates');
+    }
+
+    // Items waiting in carts.
+    const carts = [[maya, robert], [jordan, john], [priya, mary]];
+    for (const [email, owner] of carts) {
+        const post = takePost(owner, 'sell');
+        await syncFlags(post);
+        const cart = await get(db, `SELECT transaction_id FROM Transactions WHERE email = ? AND status = 'pending'`, [email]);
+        await run(
+            db,
+            `INSERT INTO Transaction_Listing (transaction_id, post_id, intent, unit_price) VALUES (?, ?, 'purchase', ?)`,
+            [cart.transaction_id, post.post_id, priceFor(post, 'sell')],
         );
         count('cart items');
     }

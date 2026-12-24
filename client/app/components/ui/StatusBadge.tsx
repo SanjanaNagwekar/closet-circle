@@ -1,5 +1,5 @@
 // Status pills for requests, offers, orders, and listings. Later phases add
-// statuses here (for example `countered`, `expired`, `picked_up`) so every
+// statuses here (for example `countered`, `picked_up`) so every
 // screen labels and colors them the same way.
 
 export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'brand';
@@ -14,8 +14,6 @@ const STATUS_STYLES: Record<string, { label: string; tone: BadgeTone }> = {
   declined: { label: 'Declined', tone: 'neutral' },
   cancelled: { label: 'Cancelled', tone: 'neutral' },
   expired: { label: 'Expired', tone: 'neutral' },
-  purchase: { label: 'Buy', tone: 'brand' },
-  rental: { label: 'Rental request', tone: 'info' },
   draft: { label: 'Draft', tone: 'neutral' },
   published: { label: 'Published', tone: 'success' },
   archived: { label: 'Archived', tone: 'neutral' },

@@ -225,8 +225,7 @@ async function declineUnreachableRentalRequests(db, { postId, ownerEmail, renter
     return declined;
 }
 
-// Items in open carts that their shopper can no longer rent or buy are
-// removed, so a cart never holds a listing that is hidden from its owner.
+// Items in open carts that their shopper can no longer buy are removed, so a cart never holds a listing that is hidden from its owner.
 async function removeUnreachableCartItems(db, { postId, ownerEmail, shopperEmail } = {}) {
     const conditions = [`Transactions.status = 'pending'`];
     const parameters = [];
@@ -246,7 +245,7 @@ async function removeUnreachableCartItems(db, { postId, ownerEmail, shopperEmail
     const items = await all(
         db,
         `SELECT Transaction_Listing.transaction_id, Transaction_Listing.post_id,
-                Transaction_Listing.intent, Transactions.email AS shopper_email
+                Transactions.email AS shopper_email
          FROM Transaction_Listing
          JOIN Transactions ON Transactions.transaction_id = Transaction_Listing.transaction_id
          JOIN Post ON Post.post_id = Transaction_Listing.post_id
@@ -257,10 +256,7 @@ async function removeUnreachableCartItems(db, { postId, ownerEmail, shopperEmail
     let removed = 0;
     for (const item of items) {
         const listing = await loadListingForViewer(db, item.post_id, item.shopper_email);
-        const allowed = item.intent === 'rental'
-            ? canRent(listing, listing?.viewer_relation)
-            : canBuy(listing, listing?.viewer_relation);
-        if (allowed) continue;
+        if (canBuy(listing, listing?.viewer_relation)) continue;
         const result = await run(
             db,
             `DELETE FROM Transaction_Listing WHERE transaction_id = ? AND post_id = ?`,
