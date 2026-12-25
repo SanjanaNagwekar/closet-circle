@@ -64,7 +64,15 @@ function createSecurity(environment = process.env) {
         keyGenerator: userOrIpKey,
     });
 
-    return { apiLimiter, helmet: helmetMiddleware, uploadLimiter, writeLimiter };
+    // Messages to the rental assistant, keyed by user. Each one costs money.
+    const assistantLimiter = limiter({
+        windowMs: 60 * MINUTE,
+        limit: positiveInteger(environment.RATE_LIMIT_ASSISTANT_PER_HOUR, 30),
+        message: 'You have reached the hourly message limit for the assistant. Please try again later.',
+        keyGenerator: userOrIpKey,
+    });
+
+    return { apiLimiter, assistantLimiter, helmet: helmetMiddleware, uploadLimiter, writeLimiter };
 }
 
 // Number of reverse proxies in front of the API (Railway adds one), so that

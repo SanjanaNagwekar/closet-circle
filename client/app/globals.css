@@ -1042,3 +1042,32 @@ a.profile-hero__stat:hover span { color: var(--navy); }
   .app-page.has-booking-bar { padding-bottom: 70px; }
   body:has(.booking-bar) .ui-toast-region { bottom: calc(146px + env(safe-area-inset-bottom)); }
 }
+
+/* Rental assistant */
+.assistant { max-width: 760px; }
+.assistant__examples, .assistant__log { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.assistant__examples .ui-button { justify-content: flex-start; border-radius: 18px; font-weight: 600; text-align: left; }
+.assistant__log { gap: 32px; }
+.assistant__log > li { display: grid; gap: 18px; scroll-margin-top: 100px; }
+.assistant__message, .assistant__reply > p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.assistant__message { max-width: 85%; justify-self: end; padding: 12px 18px; border-radius: 20px 20px 4px; color: var(--white); background: var(--navy); }
+.assistant__reply { display: grid; gap: 18px; }
+.assistant__compared { margin: 0; color: var(--brown); font-size: .9rem; font-weight: 700; }
+.assistant__progress { min-height: 1.5em; margin: 18px 0 0; color: var(--muted); font-size: .92rem; }
+.assistant__composer { position: sticky; bottom: 16px; z-index: 10; display: flex; align-items: flex-end; gap: 10px; margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 24px; background: var(--white); box-shadow: var(--shadow-sm); }
+.assistant__composer:focus-within { border-color: var(--navy); }
+.assistant__composer textarea { flex: 1; min-width: 0; padding: 8px 10px; border: 0; outline: 0; background: transparent; resize: none; }
+.assistant__composer textarea:focus { outline: 0; box-shadow: none; }
+/* Keep links and buttons clear of the message box when tabbing to them. */
+.assistant__log a, .assistant__log button { scroll-margin: 110px 0 150px; }
+.assistant-proposal { display: grid; gap: 16px; }
+.assistant-proposal__note, .assistant-proposal__result { margin: 0; font-size: .88rem; }
+.assistant-proposal__note { color: var(--muted); }
+.assistant-proposal__result { font-weight: 650; outline: 0; }
+.assistant-proposal__result a { color: var(--navy); text-decoration: underline; }
+.assistant-proposal__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 760px) {
+  .assistant__log a, .assistant__log button { scroll-margin-bottom: 220px; }
+  .has-mobile-tab-bar .assistant__composer { bottom: calc(78px + env(safe-area-inset-bottom)); }
+  .assistant-proposal__actions .ui-button { width: 100%; }
+}

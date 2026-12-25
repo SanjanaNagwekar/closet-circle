@@ -1,3 +1,4 @@
+const { canRent, canViewListing, loadListingForViewer } = require('./access-policy');
 const { all, get, run, transaction } = require('./database');
 const {
     addDays,
@@ -7,12 +8,13 @@ const {
     fromTimestamp,
     startOfCalendarDate,
     toTimestamp,
+    today,
 } = require('./dates');
 const { httpError } = require('./http');
 
 // The rules for booking a rental: which dates are free, what it costs, when
 // a request expires, and when a cancellation is late (policies.md, "Rentals"
-// and "Cancellations and no-shows"). Routes decide who may act; see
+// and "Cancellations and no-shows"). Who may see and act on a listing is in
 // access-policy.js.
 
 // Rentals cover at least two calendar days: one for pickup, one for drop-off.
@@ -143,6 +145,35 @@ async function blockedRanges(db, listing, todayDate) {
     return merged;
 }
 
+// Everything that has to be true before `email` can ask to rent a listing on
+// these dates. Returns the listing and its price, or throws an error that is
+// safe to show. Sending a request and the rental assistant both use this, so
+// the assistant never proposes a rental that could not be requested.
+async function checkRentalRequest(db, { postId, email, startDate, endDate, now }) {
+    const todayDate = today({ now });
+    const listing = await loadListingForViewer(db, postId, email);
+    const relation = listing?.viewer_relation;
+    if (!canViewListing(listing, relation)) throw httpError(404, 'Listing not found');
+    if (relation === 'owner') throw httpError(400, 'You cannot rent your own listing');
+    if (!canRent(listing, relation)) throw httpError(409, 'This listing is not available for rent');
+
+    assertRentalDates(listing, startDate, endDate, todayDate);
+    if (await findConflict(db, listing, startDate, endDate, todayDate)) {
+        throw httpError(409, 'Those dates are not available');
+    }
+    const duplicate = await get(
+        db,
+        `SELECT rental_id FROM Rental_Request
+         WHERE post_id = ? AND renter_email = ? AND status = 'pending' AND expires_at > ?
+           AND start_date <= ? AND end_date >= ?
+         LIMIT 1`,
+        [postId, email, toTimestamp(now), endDate, startDate],
+    );
+    if (duplicate) throw httpError(409, 'You already have a pending request for those dates');
+
+    return { listing, quote: quoteRental(listing, startDate, endDate) };
+}
+
 function expiryFrom(now) {
     return new Date(now.getTime() + REQUEST_EXPIRY_HOURS * HOUR_MS);
 }
@@ -188,6 +219,7 @@ module.exports = {
     assertRentalDates,
     blockedRanges,
     cancellationTerms,
+    checkRentalRequest,
     expireRentalRequests,
     expiryFrom,
     findConflict,

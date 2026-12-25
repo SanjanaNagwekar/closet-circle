@@ -25,6 +25,16 @@ function openDatabase(databasePath = resolveDatabasePath()) {
     return new sqlite3.Database(databasePath);
 }
 
+// A second connection that SQLite will not let write, for the rental
+// assistant's tools. The main connection sets the database up.
+function openReadOnlyDatabase(databasePath = resolveDatabasePath()) {
+    const db = openDatabase(databasePath);
+    // Queries made after `serialize` wait for these settings to apply.
+    db.serialize();
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;');
+    return db;
+}
+
 function exec(db, sql) {
     return new Promise((resolve, reject) => {
         db.exec(sql, (error) => error ? reject(error) : resolve());
@@ -235,6 +245,7 @@ module.exports = {
     closeDatabase,
     initializeDatabase,
     openDatabase,
+    openReadOnlyDatabase,
     exec,
     get,
     resolveDatabasePath,

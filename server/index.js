@@ -1,3 +1,4 @@
+const Anthropic = require('@anthropic-ai/sdk');
 const express = require("express");
 const cors = require("cors");
 const { authErrorHandler, createAuth } = require('./auth');
@@ -8,6 +9,7 @@ const {
     get,
     initializeDatabase,
     openDatabase,
+    openReadOnlyDatabase,
     resolveDatabasePath,
     run,
 } = require('./database');
@@ -47,6 +49,7 @@ app.use(security.helmet);
 app.use('/api', security.apiLimiter);
 
 var profileRouter = require("./routes/profile");
+const assistantRouter = require('./routes/assistant');
 const bookingsRouter = require('./routes/bookings');
 const cartRouter = require('./routes/cart');
 const listingsRouter = require('./routes/listings');
@@ -70,6 +73,10 @@ app.use(cors({
 }));
 
 const db = openDatabase(databasePath);
+const readDb = openReadOnlyDatabase(databasePath);
+// Without a key, the assistant says it is unavailable and the rest of the
+// site works as usual.
+const anthropic = process.env.ANTHROPIC_API_KEY ? new Anthropic({ timeout: 60_000 }) : null;
 
 app.use('/api/uploads', express.static(uploadsPath, {
     dotfiles: 'deny',
@@ -89,6 +96,11 @@ app.use(
 );
 app.use("/api/profile", profileRouter(db, apiAuth));
 app.use('/api/friends', friendsRouter(db, apiAuth));
+app.use('/api/assistant', assistantRouter(readDb, apiAuth, {
+    client: anthropic,
+    model: process.env.ASSISTANT_MODEL || undefined,
+    limiter: security.assistantLimiter,
+}));
 app.use('/api', bookingsRouter(db, apiAuth));
 app.use('/api', marketplaceRouter(db, apiAuth));
 
@@ -211,6 +223,7 @@ async function startServer() {
             console.log(`Timezone: ${timeZone}`);
             console.log(`Uploads: ${uploadsPath}`);
             console.log(`Authentication: ${apiAuth.configured ? 'configured' : 'not configured'}`);
+            console.log(`Rental assistant: ${anthropic ? 'configured' : 'not configured'}`);
             resolve(server);
         });
         server.once('error', reject);
@@ -222,6 +235,7 @@ async function shutdown(signal) {
     if (server) {
         await new Promise((resolve) => server.close(resolve));
     }
+    await closeDatabase(readDb);
     await closeDatabase(db);
 }
 

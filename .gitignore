@@ -47,3 +47,6 @@ Thumbs.db
 
 # Local implementation guide (kept out of the repo)
 documentation/roadmap.md
+
+# Assistant evaluation runs
+server/evals/assistant/results/

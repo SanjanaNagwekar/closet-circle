@@ -30,12 +30,15 @@ const testAuth = {
 module.exports = { testAuth };
 
 // A full API app over `db` with the test auth: the marketplace, friends,
-// cart, rentals, favorites, and the listing editor.
-async function startTestApp(db, { uploadsPath, now } = {}) {
+// cart, rentals, favorites, and the listing editor. Pass `assistant` (a
+// read-only `readDb` and the assistant router's options) to include the
+// assistant.
+async function startTestApp(db, { uploadsPath, now, assistant } = {}) {
     const express = require('express');
     const os = require('node:os');
     const path = require('node:path');
     const { createImageUpload } = require('../listing-storage');
+    const assistantRouter = require('../routes/assistant');
     const bookingsRouter = require('../routes/bookings');
     const cartRouter = require('../routes/cart');
     const friendsRouter = require('../routes/friends');
@@ -56,6 +59,10 @@ async function startTestApp(db, { uploadsPath, now } = {}) {
     }));
     app.use('/api/profile', profileRouter(db, testAuth));
     app.use('/api/friends', friendsRouter(db, testAuth));
+    if (assistant) {
+        const { readDb, ...options } = assistant;
+        app.use('/api/assistant', assistantRouter(readDb, testAuth, { ...clock, ...options }));
+    }
     app.use('/api', bookingsRouter(db, testAuth, clock));
     app.use('/api', marketplaceRouter(db, testAuth));
     app.use((error, req, res, next) => {

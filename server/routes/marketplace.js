@@ -2,6 +2,8 @@ const express = require('express');
 const { all } = require('../database');
 const { canViewListing, loadListingForViewer } = require('../access-policy');
 const {
+    CONDITIONS,
+    SIZES,
     attachImagesAndCategories,
     countListingsFor,
     searchListings,
@@ -15,11 +17,6 @@ const { idSchema, validate, z } = require('../validation');
 // can be shown to them; everyone else is treated as signed out.
 
 const NOT_FOUND = 'Listing not found';
-const SIZES = [
-    'XX-Small', 'X-Small', 'Small', 'Medium', 'Large', 'X-Large',
-    'XX-Large', '3X-Large', '4X-Large',
-];
-const CONDITIONS = ['new', 'excellent', 'good', 'worn'];
 
 function asyncRoute(handler) {
     return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);

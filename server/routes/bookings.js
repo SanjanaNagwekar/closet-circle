@@ -1,14 +1,12 @@
 const express = require('express');
 const { all, get, run, transaction } = require('../database');
-const { canRent, canSeeRent, canViewListing, loadListingForViewer } = require('../access-policy');
+const { canRent, canSeeRent, loadListingForViewer } = require('../access-policy');
 const {
-    assertRentalDates,
     blockedRanges,
+    checkRentalRequest,
     expireRentalRequests,
     expiryFrom,
-    findConflict,
     isSamePrice,
-    quoteRental,
     rentalLimits,
 } = require('../booking');
 const { today, toTimestamp } = require('../dates');
@@ -89,27 +87,9 @@ module.exports = (db, { requireUser, optionalUser = [] }, { now = () => new Date
                 const account = await get(db, `SELECT email FROM User WHERE email = ?`, [email]);
                 if (!account) throw httpError(409, 'Complete your profile before renting');
 
-                const listing = await loadListingForViewer(db, postId, email);
-                const relation = listing?.viewer_relation;
-                if (!canViewListing(listing, relation)) throw httpError(404, NOT_FOUND);
-                if (relation === 'owner') throw httpError(400, 'You cannot rent your own listing');
-                if (!canRent(listing, relation)) throw httpError(409, 'This listing is not available for rent');
-
-                assertRentalDates(listing, startDate, endDate, todayDate());
-                if (await findConflict(db, listing, startDate, endDate, todayDate())) {
-                    throw httpError(409, 'Those dates are not available');
-                }
-                const duplicate = await get(
-                    db,
-                    `SELECT rental_id FROM Rental_Request
-                     WHERE post_id = ? AND renter_email = ? AND status = 'pending'
-                       AND start_date <= ? AND end_date >= ?
-                     LIMIT 1`,
-                    [postId, email, endDate, startDate],
-                );
-                if (duplicate) throw httpError(409, 'You already have a pending request for those dates');
-
-                const quote = quoteRental(listing, startDate, endDate);
+                const { listing, quote } = await checkRentalRequest(db, {
+                    postId, email, startDate, endDate, now: now(),
+                });
                 // The owner may have changed the price since the page loaded.
                 if (!isSamePrice(total, quote.total)) return { quote };
 

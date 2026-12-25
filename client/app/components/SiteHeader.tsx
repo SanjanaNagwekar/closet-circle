@@ -8,6 +8,7 @@ import { useUser } from '@auth0/nextjs-auth0/client';
 
 const navItems = [
   { href: '/explore', label: 'Explore' },
+  { href: '/assistant', label: 'Assistant' },
   { href: '/about', label: 'Our purpose' },
 ];
 

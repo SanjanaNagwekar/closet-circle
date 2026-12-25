@@ -42,6 +42,12 @@ function calendarDateInTimeZone(now, timeZone) {
     return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
+// "Sunday, January 17, 2027" for a YYYY-MM-DD date.
+function longDate(date) {
+    return new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeZone: 'UTC' })
+        .format(new Date(`${date}T00:00:00Z`));
+}
+
 // Today's calendar date in the app's timezone.
 function today({ now = new Date(), timeZone = appTimeZone() } = {}) {
     return calendarDateInTimeZone(now, timeZone);
@@ -113,6 +119,7 @@ module.exports = {
     calendarDaysInclusive,
     fromTimestamp,
     isCalendarDate,
+    longDate,
     startOfCalendarDate,
     toTimestamp,
     today,
