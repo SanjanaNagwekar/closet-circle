@@ -258,7 +258,7 @@ From the `server` directory:
 npm test
 ```
 
-The tests verify server startup and health, public marketplace visibility, authentication and ownership boundaries, listing drafts and publishing, image validation, listing updates, cart isolation, checkout behavior, rental approvals and date conflicts, archiving, deletion, and removal of legacy mutation endpoints.
+The tests verify server startup and health, public marketplace visibility, authentication and ownership boundaries, listing drafts and publishing, image validation, listing updates, cart isolation, checkout behavior, rental approvals and date conflicts, the rental assistant, archiving, deletion, and removal of legacy mutation endpoints.
 
 ### Frontend production build
 
@@ -277,6 +277,7 @@ Current product and engineering documentation is available in the [`documentatio
 - [Product case study](documentation/product_case_study.md)
 - [Current architecture](documentation/architecture.md)
 - [Current features and workflows](documentation/features.md)
+- [Rental assistant](documentation/assistant.md)
 - [Usability study guide](documentation/usability-study-guide.md)
 - [Early design documents](documentation/archive/): initial block architecture, layer diagram, class diagram, use-case sequence diagrams, and feature notes
 

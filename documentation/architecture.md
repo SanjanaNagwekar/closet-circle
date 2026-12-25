@@ -28,6 +28,7 @@ flowchart LR
 - Enforces listing, cart, favorite, order-history, seller-history, and rental ownership.
 - Revalidates price and availability during checkout.
 - Coordinates purchase and rental state changes with database transactions.
+- Runs the rental assistant, which calls the Claude API and reads listings through a query-only database connection ([assistant.md](assistant.md)).
 - Serves uploaded listing images and health/readiness endpoints.
 
 ### SQLite and persistent uploads
@@ -46,6 +47,6 @@ Vercel hosts the Next.js frontend and Railway hosts one containerized Express in
 
 The browser may provide resource identifiers, but it does not provide trusted identity. Protected API routes use the verified token identity to determine ownership. This prevents one user from reading or mutating another user's cart, favorites, listings, rental requests, or transaction history by changing an email or ID in a request.
 
-Every response carries `helmet` security headers. Requests are rate limited in three tiers: all `/api` requests per IP address, authenticated writes per user, and image uploads per user. Write and upload limits are keyed by the verified user because most traffic arrives through the Next.js proxy, so many users share an IP address. Routes validate their params and bodies with `zod` schemas (`server/validation.js`) before any handler logic runs.
+Every response carries `helmet` security headers. Requests are rate limited in four tiers: all `/api` requests per IP address, and writes, image uploads, and assistant messages per user. The per-user limits are keyed by the verified user because most traffic arrives through the Next.js proxy, so many users share an IP address. Routes validate their params and bodies with `zod` schemas (`server/validation.js`) before any handler logic runs.
 
 Rental dates are calendar dates (`YYYY-MM-DD`). "Today" comes from `server/dates.js`, which uses the `APP_TIMEZONE` setting (default `America/Los_Angeles`) instead of the UTC date. The client mirrors this in `client/lib/dates.ts`. The booking rules (availability, prices, expiry, and cancellation) are in `server/booking.js`.

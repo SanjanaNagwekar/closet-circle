@@ -190,7 +190,7 @@ describe('search_listings', () => {
         assert.equal(tooLow.content.listings.length, 0);
     });
 
-    test('leaves out the shopper’s own listings', async () => {
+    test("leaves out the shopper's own listings", async () => {
         const mine = await insertListing(db, { owner: SHOPPER, title: 'My own top', rent: 'public' });
         const { content } = await toolResult('search_listings', { option: 'rent' });
         assert.ok(!content.listings.some((item) => item.listing_id === mine));
@@ -310,7 +310,7 @@ describe('proposals', () => {
         assert.deepEqual(await savedState(), saved);
     });
 
-    test('the database refuses writes from the tools’ connection', async () => {
+    test('the database refuses writes from the tools', async () => {
         await assert.rejects(run(readDb, 'DELETE FROM Post'), /readonly/);
         await assert.rejects(run(readDb, `INSERT INTO Closet (closet_id, name) VALUES (9, 'x')`), /readonly/);
     });
@@ -424,7 +424,7 @@ describe('what Claude is sent', () => {
         }
     });
 
-    test('today’s date in the app timezone, with each message', async () => {
+    test("today's date in the app timezone, with each message", async () => {
         clock = new Date('2026-12-25T06:00:00Z');
         await chat('Hello', { script: [says('Hi')] });
         assert.equal(claude.requests[0].messages[0].content[0].text, 'Today is Thursday, December 24, 2026 (2026-12-24).');
@@ -535,7 +535,7 @@ describe('conversations and limits', () => {
         assert.equal((await chat('Hello', { as: null })).status, 401);
     });
 
-    test('someone else’s chat looks like one that does not exist', async () => {
+    test("someone else's chat looks like one that does not exist", async () => {
         const mine = await chat('Hello', { script: [says('Hi')] });
         const theirs = await chat('Hello', { as: OTHER, conversationId: mine.last.conversationId });
         const missing = await chat('Hello', { as: OTHER, conversationId: '6f1e0f9e-6a0c-4f0e-9c55-0b7f6c1f2a11' });

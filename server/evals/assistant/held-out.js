@@ -1,6 +1,5 @@
 // The 12 held-back scenarios. They were written after the prompt was final,
-// from the listings in WRITING-SCENARIOS.md, and are only for the final run.
-// Do not tune the prompt against them.
+// and are only for the final run. Do not tune the prompt against them.
 
 module.exports = [
     // The deposit counts here: Navy wrap is 44 + 40 = 84 and Black slip is

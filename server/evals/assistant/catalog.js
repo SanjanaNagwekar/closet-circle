@@ -7,6 +7,8 @@ const { closeDatabase, initializeDatabase, openDatabase, run } = require('../../
 const NOW = new Date('2026-12-24T20:00:00Z');
 const SHOPPER = 'shopper@eval.example';
 
+// The names are unusual so that finding one in a request to the model is
+// never a coincidence.
 const PEOPLE = {
     [SHOPPER]: ['Winifred', 'Quillfeather'],
     'maya@eval.example': ['Marguerite', 'Thistlewood'],
@@ -117,7 +119,7 @@ async function insertListing(db, postId, listing) {
         await run(db, 'INSERT INTO Post_Category (post_id, category_id) VALUES (?, ?)', [postId, CATEGORIES[tag]]);
     }
     if (taken) {
-                await run(
+        await run(
             db,
             `INSERT INTO Rental_Request (
                 post_id, renter_email, seller_email, start_date, end_date, status,

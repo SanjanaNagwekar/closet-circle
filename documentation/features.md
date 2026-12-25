@@ -49,6 +49,7 @@ flowchart LR
 - Save and remove favorites.
 - Add items to buy to a cart.
 - Pick dates on an item's calendar, see the full price, and send a rental request.
+- Describe what is needed to the [rental assistant](assistant.md), then approve or decline the item it suggests.
 - Remove cart items or complete the simulated checkout.
 - See purchases under Orders and rentals under Requests.
 
@@ -78,7 +79,7 @@ stateDiagram-v2
 
 ## Reliability and verification
 
-- Backend tests cover authentication, ownership, listing lifecycle, uploads, cart isolation, checkout, rental availability, and request expiry.
+- Backend tests cover authentication, ownership, listing lifecycle, uploads, cart isolation, checkout, rental availability, request expiry, and the rental assistant.
 - The frontend production build performs TypeScript and Next.js validation.
 - CI runs tests, builds, and runtime dependency audits.
 - `/health` checks the API process; `/ready` checks database and authentication configuration.

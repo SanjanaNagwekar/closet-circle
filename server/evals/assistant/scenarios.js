@@ -1,6 +1,17 @@
 // The 24 scenarios used while tuning the assistant. The other 12, in
-// held-out.js, are only for the final run. WRITING-SCENARIOS.md explains the
-// fields. Today is Thursday, December 24, 2026 in every scenario.
+// held-out.js, are only for the final run. The listings are in catalog.js, and
+// today is Thursday, December 24, 2026 in every scenario.
+//
+// `expect` describes a good answer to the last message:
+//   outcome         propose an item, ask a question, or none (nothing fits)
+//   option          rent or buy
+//   acceptable      every listing that would be a good answer
+//   coversDate      the event, which the rental has to include
+//   dates           exact pickup and return days, instead of coversDate
+//   maxCost         the most it can cost, without the deposit
+//   maxDueAtPickup  the most it can cost with the deposit
+//   mustNotSay      text that must not be in the answer
+//   mustUse         tools it has to use
 
 module.exports = [
     // Budget

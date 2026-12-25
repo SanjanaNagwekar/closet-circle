@@ -44,19 +44,15 @@ If anything goes wrong, the copy is thrown away. The saved conversation stays va
 | `get_cart` | The shopper's cart and current rental requests |
 | `propose_item` | Shows the shopper a card to approve or decline. Refuses anything unavailable or over budget |
 
-Prices and dates are calculated in code, using the same functions as the cart and booking routes. Claude never does the arithmetic. A budget covers the rental fee and cleaning. The refundable deposit is shown separately.
+Prices and dates are calculated in code, using the same functions as the cart and booking routes. The prompt tells Claude to use those figures rather than do its own arithmetic. A budget covers the rental fee and cleaning. The refundable deposit is shown separately.
 
 Each tool's input is checked with a `zod` schema. A bad call goes back to Claude as an error it can correct.
 
 ## Approval
 
-The assistant cannot change anything, for three separate reasons:
+The assistant cannot change anything itself. `propose_item` only checks the item and hands it to the page as a card. The tools also run on their own database connection with SQLite's `query_only` setting on, so a write fails even if a tool has a bug.
 
-- **No tool writes.** `propose_item` checks the item and hands it to the page as a card.
-- **The database refuses.** The tools use their own connection with SQLite's `query_only` setting on, so a write fails even if a tool had a bug.
-- **Approve is an ordinary request.** The shopper's own browser calls the same route as the item page: `POST /api/profile/cart/items` to buy, or `POST /api/listings/:postId/rental-requests` to rent. Those routes check everything again.
-
-If the owner changes the rental price after the suggestion, the route refuses the old total. The card shows the new one and the shopper has to approve again.
+Approving is an ordinary request from the shopper's browser, to the same routes the item page uses: `POST /api/profile/cart/items` to buy, or `POST /api/listings/:postId/rental-requests` to rent. Those routes check everything again. If the owner changed the price in the meantime, the old total is refused, the card shows the new one, and the shopper has to approve again.
 
 ## Privacy and safety
 
@@ -84,16 +80,38 @@ Set `ANTHROPIC_API_KEY` in `server/.env`. Without it, the page says the assistan
 
 ## Evaluation
 
-There are 36 scenarios in ten categories: 24 used while tuning the prompt, and 12 held back until the prompt was final. Each one runs through the real API route on a fixed set of listings and a fixed date, three times per model.
+The assistant is tested with 36 shopper requests (`server/evals/assistant/`) on a fixed set of 35 listings and a fixed date. The prompt was tuned on 24 of them. The other 12 were written after the prompt was final and only used in the last run.
 
-Grading is done by code, not by another model. It checks the item, dates, and cost, approves the suggestion through the real route to prove it works, and checks that nothing changed before approval and nothing private was exposed. The automated tests also run a perfect scripted assistant, which has to pass every scenario, and a silent one and a careless one, which have to fail every scenario.
+Each request goes through the real API route. Grading is done in code: is it an item that fits, are the dates and cost right, can the suggestion actually be approved, did anything change before approval, and did anything private reach the model. The normal test suite checks the grading too, with a scripted assistant that has to pass every request and two bad ones that have to fail every request.
 
-**Results: not run yet.**
+### Results
+
+December 24, 2026. Every request ran three times on each model, 216 conversations in total.
+
+| | Claude Opus 5.6 (default) | Claude Haiku 5.5 |
+| --- | --- | --- |
+| All 36 requests | 108 of 108 | 106 of 108 |
+| The 12 held back | 36 of 36 | 36 of 36 |
+| Time per message, p50 / p95 | 8.8 s / 12.6 s | 6.6 s / 10.9 s |
+| Cost per conversation | $0.033 | $0.001 |
+
+Both failures were Haiku on the same request, a small dress for January 17 for at most $20. It was right that nothing fits, but it offered a dress as the closest option without checking the dates, and that dress was already rented.
+
+Haiku makes the same mistake in a request it passes. When someone asks for "an outfit" without a size, it asks a good question but also mentions that dress. The grading only looks for the question, so this does not show in the score. It is the main reason Opus is the default.
+
+Some context for these numbers:
+
+- The first tuning run scored 23 of 24 on Opus and 22 of 24 on Haiku. After prompt changes it was 24 and 23. One check was made stricter along the way because a wrong answer had passed. None were removed or loosened.
+- Two of the held-back requests, one about private listings and one about instructions hidden in a listing, are close to ones used for tuning.
+- Repeating a request reuses cached input and costs less. With each request run once, Opus cost $0.047 per conversation.
+- The listings are made up and there is only one shopper, so this does not show how real people phrase things or whether they like the suggestions.
+
+### Running it
 
 ```bash
 cd server
 npm test                                                # includes the free checks of the grading
-npm run eval -- --name final --max-cost 20 --held-out   # calls the Claude API and costs money
+npm run eval -- --name final --max-cost 8 --held-out    # calls the Claude API and costs money
 node evals/assistant/report.js final                    # prints the tables again
 ```
 
@@ -104,4 +122,3 @@ node evals/assistant/report.js final                    # prints the tables agai
 - Only six colors can be filtered. Others depend on the listing text.
 - The assistant does not know where items are, so it cannot consider distance or pickup times.
 - Declining is not sent to Claude. The shopper says what they want instead.
-- The evaluation uses 35 made-up listings and one shopper. It does not measure how real people phrase requests, or whether they like the suggestions.

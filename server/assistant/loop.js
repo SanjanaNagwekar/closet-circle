@@ -10,13 +10,13 @@ const MAX_TOKENS = 8000;
 
 // Why a turn ended without an answer, in words for the shopper.
 const STOPPED_EARLY = {
-    refusal: 'I can’t help with that request. Try asking about an item you want to rent or buy.',
+    refusal: "I can't help with that request. Try asking about an item you want to rent or buy.",
     max_tokens: 'That answer got too long. Try asking for something more specific.',
 };
 
 class TurnError extends Error {
     constructor(outcome) {
-        super(STOPPED_EARLY[outcome] || 'I couldn’t finish that answer. Please try again.');
+        super(STOPPED_EARLY[outcome] || "I couldn't finish that answer. Please try again.");
         this.outcome = outcome;
     }
 }
