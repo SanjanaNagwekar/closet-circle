@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useUser, withPageAuthRequired } from '@auth0/nextjs-auth0/client';
 
 import { apiUrl } from '@/lib/api';
-import { formatCalendarDate, rentalDayCount } from '@/lib/dates';
+import { itemHref } from '@/lib/listings';
 import SiteHeader from '../components/SiteHeader';
 import SiteFooter from '../components/SiteFooter';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
@@ -12,7 +12,6 @@ import EmptyState from '../components/ui/EmptyState';
 import ItemRow from '../components/ui/ItemRow';
 import PageHeader from '../components/ui/PageHeader';
 import { SkeletonList } from '../components/ui/Skeleton';
-import StatusBadge from '../components/ui/StatusBadge';
 import { useToast } from '../components/ui/Toast';
 
 interface Product {
@@ -20,9 +19,6 @@ interface Product {
     title: string;
     price: number;
     images: string[];
-    intent: 'purchase' | 'rental';
-    rentalStartDate?: string;
-    rentalEndDate?: string;
 }
 
 const money = (value: number) => `$${value.toFixed(2)}`;
@@ -37,16 +33,10 @@ const CartPage: React.FC = () => {
     const [confirmCheckout, setConfirmCheckout] = useState(false);
     const [itemToRemove, setItemToRemove] = useState<Product | null>(null);
     const [isRemoving, setIsRemoving] = useState(false);
-    const purchaseItems = cartItems.filter((item) => item.intent === 'purchase');
-    const rentalItems = cartItems.filter((item) => item.intent === 'rental');
-    const subtotal = purchaseItems.reduce((sum, item) => sum + item.price, 0);
+    const subtotal = cartItems.reduce((sum, item) => sum + item.price, 0);
     const taxAmount = subtotal * 0.093;
     const shippingCost = subtotal === 0 || subtotal >= 30 ? 0 : 5.99;
     const grandTotal = subtotal + taxAmount + shippingCost;
-    const rentalEstimate = rentalItems.reduce(
-        (sum, item) => sum + item.price * rentalDayCount(item.rentalStartDate, item.rentalEndDate),
-        0,
-    );
 
     const handleRemoveItem = async () => {
         if (!itemToRemove) return;
@@ -102,9 +92,6 @@ const CartPage: React.FC = () => {
                 title: post.title,
                 price: Number(post.price),
                 images: post.images,
-                intent: post.intent,
-                rentalStartDate: post.rental_start_date,
-                rentalEndDate: post.rental_end_date,
             }))))
             .catch((error) => setLoadError(error.message))
             .finally(() => setIsLoading(false));
@@ -117,7 +104,7 @@ const CartPage: React.FC = () => {
                 <PageHeader
                     description={cartItems.length > 0
                         ? `${cartItems.length} ${cartItems.length === 1 ? 'item' : 'items'} ready to check out.`
-                        : 'Items you add to buy or rent wait here until you check out.'}
+                        : 'Items you want to buy wait here until you check out.'}
                     eyebrow="Ready when you are"
                     title="Your cart"
                 />
@@ -133,38 +120,30 @@ const CartPage: React.FC = () => {
                 ) : cartItems.length === 0 ? (
                     <EmptyState
                         action={{ label: 'Continue shopping', href: '/explore' }}
-                        description="Items you add to buy or rent will show up here."
+                        description="Items you add to buy will show up here."
                         title="Your cart is empty"
                     />
                 ) : (
                     <div className="two-column">
                         <div className="ui-list">
-                            {cartItems.map((item) => {
-                                const days = rentalDayCount(item.rentalStartDate, item.rentalEndDate);
-                                const isRental = item.intent === 'rental';
-                                return (
-                                    <ItemRow
-                                        actions={(
-                                            <button
-                                                className="ui-button ui-button--ghost ui-button--small"
-                                                onClick={() => setItemToRemove(item)}
-                                                type="button"
-                                            >
-                                                Remove
-                                            </button>
-                                        )}
-                                        amount={isRental ? money(item.price * days) : money(item.price)}
-                                        amountNote={isRental ? `${days} days × ${money(item.price)}` : undefined}
-                                        badge={<StatusBadge status={item.intent} />}
-                                        details={isRental
-                                            ? <p>{formatCalendarDate(item.rentalStartDate)} – {formatCalendarDate(item.rentalEndDate)}</p>
-                                            : <p>Buy now</p>}
-                                        image={item.images?.[0]}
-                                        key={item.id}
-                                        title={item.title}
-                                    />
-                                );
-                            })}
+                            {cartItems.map((item) => (
+                                <ItemRow
+                                    actions={(
+                                        <button
+                                            className="ui-button ui-button--ghost ui-button--small"
+                                            onClick={() => setItemToRemove(item)}
+                                            type="button"
+                                        >
+                                            Remove
+                                        </button>
+                                    )}
+                                    amount={money(item.price)}
+                                    href={itemHref(item.id)}
+                                    image={item.images?.[0]}
+                                    key={item.id}
+                                    title={item.title}
+                                />
+                            ))}
                         </div>
 
                         <aside className="ui-panel summary-card">
@@ -179,22 +158,14 @@ const CartPage: React.FC = () => {
                                 <p className="summary-card__note">Add {money(30 - subtotal)} more for free shipping.</p>
                             ) : null}
                             <div className="summary-card__row is-total"><span>Due today</span><span>{money(grandTotal)}</span></div>
-                            {rentalEstimate > 0 ? (
-                                <div className="summary-card__row"><span>Rental requests</span><span>{money(rentalEstimate)}</span></div>
-                            ) : null}
                             <button
                                 className="ui-button ui-button--primary"
                                 disabled={isCheckingOut}
                                 onClick={() => setConfirmCheckout(true)}
                                 type="button"
                             >
-                                {isCheckingOut ? 'Placing order…' : rentalItems.length && !purchaseItems.length ? 'Send rental requests' : 'Place order'}
+                                {isCheckingOut ? 'Placing order…' : 'Place order'}
                             </button>
-                            {rentalItems.length > 0 ? (
-                                <p className="summary-card__note">
-                                    Rentals are sent to the owner as requests and aren&apos;t charged today.
-                                </p>
-                            ) : null}
                         </aside>
                     </div>
                 )}
@@ -213,25 +184,12 @@ const CartPage: React.FC = () => {
             />
             <ConfirmDialog
                 busy={isCheckingOut}
-                confirmLabel={rentalItems.length && !purchaseItems.length ? 'Send requests' : 'Place order'}
-                description={(
-                    <>
-                        {purchaseItems.length > 0 && (
-                            <p>
-                                You&apos;re buying {purchaseItems.length} {purchaseItems.length === 1 ? 'item' : 'items'} for {money(grandTotal)}.
-                            </p>
-                        )}
-                        {rentalItems.length > 0 && (
-                            <p>
-                                {rentalItems.length} rental {rentalItems.length === 1 ? 'request' : 'requests'} will be sent to the owner to approve.
-                            </p>
-                        )}
-                    </>
-                )}
+                confirmLabel="Place order"
+                description={`You're buying ${cartItems.length} ${cartItems.length === 1 ? 'item' : 'items'} for ${money(grandTotal)}.`}
                 onCancel={() => setConfirmCheckout(false)}
                 onConfirm={handleCheckout}
                 open={confirmCheckout}
-                title={rentalItems.length && !purchaseItems.length ? 'Send these requests?' : 'Place this order?'}
+                title="Place this order?"
             />
         </div>
     );

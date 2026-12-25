@@ -41,15 +41,17 @@ flowchart LR
 - Save incomplete work as a draft.
 - Preview and publish complete listings.
 - Edit, archive, republish, or delete owned listings.
-- Review sales and completed rental activity in seller history.
+- Accept or decline rental requests, and block off dates when an item is not available.
+- Review sales and rental income in seller history.
 
 ## Buyer workflow
 
 - Save and remove favorites.
-- Add a purchase or rental intent to a buyer-owned cart.
-- Select rental dates before submitting a rental request.
+- Add items to buy to a cart.
+- Pick dates on an item's calendar, see the full price, and send a rental request.
+- Describe what is needed to the [rental assistant](assistant.md), then approve or decline the item it suggests.
 - Remove cart items or complete the simulated checkout.
-- View purchase and rental activity in account history.
+- See purchases under Orders and rentals under Requests.
 
 ## Purchase lifecycle
 
@@ -59,22 +61,25 @@ Checkout revalidates each listing's publication state, availability, and current
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Pending: Buyer submits dates
-    Pending --> Cancelled: Buyer cancels
-    Pending --> Declined: Seller declines
-    Pending --> Approved: Seller approves available dates
-    Approved --> Completed: Seller marks returned/completed
+    [*] --> Pending: Renter sends dates
+    Pending --> Cancelled: Renter cancels
+    Pending --> Declined: Owner declines
+    Pending --> Expired: No reply in 24 hours
+    Pending --> Accepted: Owner accepts
+    Accepted --> Cancelled: Renter or owner cancels
+    Accepted --> Completed: Owner marks returned
 ```
 
-- Buyers can cancel only while a request is pending.
-- Sellers can approve or decline pending requests.
-- Approved dates block conflicting approvals and purchases.
-- Sellers complete approved rentals after the item is returned.
-- Statuses remain visible to both buyer and seller.
+- The item page has a calendar of the days an item is free. It never shows who booked it.
+- The price breakdown covers the daily rate, cleaning fee, deposit, and total due at pickup. The server works out the price again before saving a request, and saves it with the request.
+- Owners have 24 hours to accept or decline. Accepting one request declines the others that need the item on the same days, including its buffer days.
+- Owners can block off dates on each listing's rental calendar.
+- Renters can cancel an accepted rental for free until 48 hours before it starts. Later cancellations are recorded as late.
+- The Requests page shows everything received and sent, with what needs a reply first.
 
 ## Reliability and verification
 
-- Backend tests cover authentication, ownership, listing lifecycle, uploads, cart isolation, checkout, and rental conflicts.
+- Backend tests cover authentication, ownership, listing lifecycle, uploads, cart isolation, checkout, rental availability, request expiry, and the rental assistant.
 - The frontend production build performs TypeScript and Next.js validation.
 - CI runs tests, builds, and runtime dependency audits.
 - `/health` checks the API process; `/ready` checks database and authentication configuration.

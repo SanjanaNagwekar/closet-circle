@@ -9,10 +9,10 @@ import { useUser } from '@auth0/nextjs-auth0/client';
 
 import { apiUrl } from '@/lib/api';
 import { formatMoney, itemHref, priceSummary } from '@/lib/listings';
+import RentalRequestModal from '../components/booking/RentalRequestModal';
 import Avatar from '../components/ui/Avatar';
 import Icon from '../components/ui/Icon';
 import { useToast } from '../components/ui/Toast';
-import RentalDateModal from './RentalDateModal';
 import type { Product } from './marketplace';
 
 interface ProductCardProps {
@@ -67,23 +67,21 @@ export default function ProductCard({ product, initialFav = false, onFavoriteCha
     return false;
   };
 
-  const addToCart = async (intent: 'purchase' | 'rental', startDate?: string, endDate?: string) => {
-    if (!requireSignIn()) return false;
+  const addToCart = async () => {
+    if (!requireSignIn()) return;
     setIsAdding(true);
     try {
       const response = await fetch(apiUrl('/api/profile/cart/items'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ postId: product.id, intent, startDate, endDate }),
+        body: JSON.stringify({ postId: product.id }),
       });
       const data = await response.json();
       showToast(response.ok ? data.message : data.error || 'Could not add this item', {
         tone: response.ok ? 'success' : 'error',
       });
-      return response.ok;
     } catch {
       showToast('Could not reach the server. Please try again.', { tone: 'error' });
-      return false;
     } finally {
       setIsAdding(false);
     }
@@ -174,7 +172,7 @@ export default function ProductCard({ product, initialFav = false, onFavoriteCha
           <button
             className={variant === 'card' ? 'marketplace-card__buy' : undefined}
             disabled={isAdding}
-            onClick={() => addToCart('purchase')}
+            onClick={addToCart}
             type="button"
           >
             {variant === 'card' ? 'Buy' : `Buy for ${formatMoney(product.salePrice)}`}
@@ -183,7 +181,6 @@ export default function ProductCard({ product, initialFav = false, onFavoriteCha
         {canRent ? (
           <button
             className={variant === 'card' ? 'marketplace-card__rent' : 'quick-view__rent'}
-            disabled={isAdding}
             onClick={startRental}
             type="button"
           >
@@ -308,14 +305,10 @@ export default function ProductCard({ product, initialFav = false, onFavoriteCha
       ) : null}
 
       {canRent ? (
-        <RentalDateModal
-          isSaving={isAdding}
-          maxDays={product.maxRentalDays}
-          minDays={product.minRentalDays}
+        <RentalRequestModal
           onClose={() => setRentalModalOpen(false)}
-          onConfirm={(startDate, endDate) => addToCart('rental', startDate, endDate)}
           open={rentalModalOpen}
-          rate={product.rentPrice ?? 0}
+          postId={product.id}
           title={product.title}
         />
       ) : null}

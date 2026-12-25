@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { useUser, withPageAuthRequired } from '@auth0/nextjs-auth0/client';
 
 import { apiUrl } from '@/lib/api';
-import { formatCalendarDate, rentalDayCount, todayInAppTimeZone } from '@/lib/dates';
+import { formatCalendarDate, todayInAppTimeZone } from '@/lib/dates';
+import { formatDateSpan, priceNote, rentalBadge, type RentalStatus } from '@/lib/rentals';
 import EmptyState from '../../components/ui/EmptyState';
 import ItemRow from '../../components/ui/ItemRow';
 import { SkeletonList } from '../../components/ui/Skeleton';
@@ -18,42 +19,69 @@ type Tab = 'sold' | 'rented';
 interface SaleItem {
     key: string;
     title: string;
+    // The sale price, or what a rental earned (its total without the deposit).
     price: number;
+    note?: string;
     image?: string;
     date: string;
-    intent: 'purchase' | 'rental';
-    rentalStartDate?: string;
-    rentalEndDate?: string;
-    rentalStatus?: string;
+    rental?: { status: RentalStatus; start_date: string; end_date: string };
 }
 
-interface SellerHistoryOrder {
+interface SaleRecord {
+    intent: 'purchase';
     transaction_id: number;
     post_id: number;
     title: string;
-    price: number;
-    images?: string[];
+    price: number | null;
+    images: string[];
     purchased_date: string | null;
-    intent: 'purchase' | 'rental';
-    rental_start_date?: string;
-    rental_end_date?: string;
-    rental_status?: string | null;
 }
 
-// "Rented out" lists rentals the owner approved. Pending and declined
-// requests are managed on the rental dashboard instead.
-const RENTED_STATUSES = new Set(['approved', 'completed']);
+interface RentalRecord {
+    intent: 'rental';
+    rental_id: number;
+    post_id: number;
+    title: string;
+    price: number;
+    rental_days: number;
+    cleaning_fee: number;
+    earned: number;
+    images: string[];
+    rental_start_date: string;
+    rental_end_date: string;
+    rental_status: RentalStatus;
+}
 
-function rentalBadge(item: SaleItem, today: string): { status: string; label?: string } {
-    if (item.rentalStatus === 'approved' && item.rentalStartDate && item.rentalEndDate) {
-        if (today > item.rentalEndDate) return { status: 'return_due' };
-        if (today >= item.rentalStartDate) return { status: 'active' };
-        return { status: 'approved', label: 'Upcoming' };
+function toSaleItem(order: SaleRecord | RentalRecord): SaleItem {
+    if (order.intent === 'rental') {
+        return {
+            key: `rental-${order.rental_id}`,
+            title: order.title,
+            price: order.earned,
+            note: priceNote({
+                rental_days: order.rental_days,
+                daily_rate: order.price,
+                cleaning_fee: order.cleaning_fee,
+                deposit_amount: 0,
+            }),
+            image: order.images[0],
+            date: '',
+            rental: {
+                status: order.rental_status,
+                start_date: order.rental_start_date,
+                end_date: order.rental_end_date,
+            },
+        };
     }
-    return { status: 'completed', label: 'Returned' };
+    return {
+        key: `${order.transaction_id}-${order.post_id}`,
+        title: order.title,
+        price: Number(order.price ?? 0),
+        image: order.images[0],
+        date: order.purchased_date ? order.purchased_date.slice(0, 10) : '',
+    };
 }
 
-const rentalTotal = (item: SaleItem) => item.price * rentalDayCount(item.rentalStartDate, item.rentalEndDate);
 const money = (value: number) => `$${value.toFixed(2)}`;
 
 const SellerHistoryPage: React.FC = () => {
@@ -73,29 +101,17 @@ const SellerHistoryPage: React.FC = () => {
                 if (!response.ok || !Array.isArray(data.orders)) {
                     throw new Error(data.error || 'Could not load your sales');
                 }
-                return data.orders as SellerHistoryOrder[];
+                return data.orders as (SaleRecord | RentalRecord)[];
             })
-            .then((orders) => setItems(orders
-                .filter((order) => order.intent === 'purchase' || RENTED_STATUSES.has(order.rental_status ?? ''))
-                .map((order) => ({
-                    key: `${order.transaction_id}-${order.post_id}`,
-                    title: order.title,
-                    price: Number(order.price ?? 0),
-                    image: order.images?.[0],
-                    date: order.purchased_date ? order.purchased_date.slice(0, 10) : '',
-                    intent: order.intent,
-                    rentalStartDate: order.rental_start_date,
-                    rentalEndDate: order.rental_end_date,
-                    rentalStatus: order.rental_status ?? undefined,
-                }))))
+            .then((orders) => setItems(orders.map(toSaleItem)))
             .catch((error) => setLoadError(error.message))
             .finally(() => setIsLoading(false));
     }, [user]);
 
-    const sold = items.filter((item) => item.intent === 'purchase');
-    const rented = items.filter((item) => item.intent === 'rental');
+    const sold = items.filter((item) => !item.rental);
+    const rented = items.filter((item) => item.rental);
     const salesTotal = sold.reduce((sum, item) => sum + item.price, 0);
-    const rentalIncome = rented.reduce((sum, item) => sum + rentalTotal(item), 0);
+    const rentalIncome = rented.reduce((sum, item) => sum + item.price, 0);
     const visible = tab === 'sold' ? sold : rented;
 
     return (
@@ -106,7 +122,7 @@ const SellerHistoryPage: React.FC = () => {
         >
             <div className="ui-stats">
                 <StatCard icon="tag" label="Sales" note={`${sold.length} ${sold.length === 1 ? 'item' : 'items'} sold`} value={isLoading ? '—' : money(salesTotal)} />
-                <StatCard icon="calendar" label="Rental income" note={`${rented.length} approved ${rented.length === 1 ? 'rental' : 'rentals'}`} value={isLoading ? '—' : money(rentalIncome)} />
+                <StatCard icon="calendar" label="Rental income" note={`${rented.length} accepted ${rented.length === 1 ? 'rental' : 'rentals'}`} value={isLoading ? '—' : money(rentalIncome)} />
                 <StatCard icon="sparkle" label="Total earned" note="Paid directly between members" value={isLoading ? '—' : money(salesTotal + rentalIncome)} />
             </div>
 
@@ -136,13 +152,13 @@ const SellerHistoryPage: React.FC = () => {
                         action={{ label: 'Go to my closet', href: '/profile' }}
                         description={tab === 'sold'
                             ? 'When someone buys one of your listings, it will appear here.'
-                            : 'Rentals you approve will appear here.'}
+                            : 'Rentals you accept will appear here.'}
                         title={tab === 'sold' ? 'No sales yet' : 'Nothing rented out yet'}
                     />
                 ) : (
                     <div className="ui-list">
                         {visible.map((item) => {
-                            if (item.intent === 'purchase') {
+                            if (!item.rental) {
                                 return (
                                     <ItemRow
                                         amount={money(item.price)}
@@ -154,14 +170,13 @@ const SellerHistoryPage: React.FC = () => {
                                     />
                                 );
                             }
-                            const badge = rentalBadge(item, today);
-                            const days = rentalDayCount(item.rentalStartDate, item.rentalEndDate);
+                            const badge = rentalBadge(item.rental, today);
                             return (
                                 <ItemRow
-                                    amount={money(rentalTotal(item))}
-                                    amountNote={`${days} days × ${money(item.price)}`}
+                                    amount={money(item.price)}
+                                    amountNote={item.note}
                                     badge={<StatusBadge label={badge.label} status={badge.status} />}
-                                    details={<p>{formatCalendarDate(item.rentalStartDate)} – {formatCalendarDate(item.rentalEndDate)}</p>}
+                                    details={<p>{formatDateSpan(item.rental.start_date, item.rental.end_date)}</p>}
                                     image={item.image}
                                     key={item.key}
                                     title={item.title}

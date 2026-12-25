@@ -8,6 +8,7 @@ import { useUser } from '@auth0/nextjs-auth0/client';
 
 const navItems = [
   { href: '/explore', label: 'Explore' },
+  { href: '/assistant', label: 'Assistant' },
   { href: '/about', label: 'Our purpose' },
 ];
 
@@ -98,7 +99,7 @@ export default function SiteHeader() {
                 {menuOpen ? (
                   <div className="profile-menu__panel" role="menu">
                     <Link href="/profile" role="menuitem">My closet</Link>
-                    <Link href="/profile/rentals" role="menuitem">Rental dashboard</Link>
+                    <Link href="/profile/requests" role="menuitem">Requests</Link>
                     <Link href="/profile/order-history" role="menuitem">Order history</Link>
                     <a href="/api/auth/logout" role="menuitem">Log out</a>
                   </div>
@@ -130,7 +131,7 @@ export default function SiteHeader() {
           {user ? (
             <>
               <Link href="/profile">My closet</Link>
-              <Link href="/profile/rentals">Rental dashboard</Link>
+              <Link href="/profile/requests">Requests</Link>
               <a href="/api/auth/logout">Log out</a>
             </>
           ) : null}

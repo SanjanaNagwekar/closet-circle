@@ -1,6 +1,6 @@
 const express = require('express');
 const multer = require('multer');
-const { all, exec, get, run } = require('../database');
+const { all, get, run, transaction } = require('../database');
 const {
     declineUnreachableRentalRequests,
     removeUnreachableCartItems,
@@ -381,8 +381,7 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                 throw error;
             }
 
-            await exec(db, 'BEGIN IMMEDIATE;');
-            try {
+            const listingId = await transaction(db, async () => {
                 const closetId = await getOrCreateCloset(db, req.currentUser.email);
                 const result = await run(
                     db,
@@ -401,13 +400,10 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                     ],
                 );
                 await replaceListingDetails(db, result.lastID, listing, status, imageUrls);
-                await exec(db, 'COMMIT;');
-                const savedListing = await loadListing(db, result.lastID, req.currentUser.email);
-                res.status(201).json({ listing: savedListing });
-            } catch (error) {
-                await exec(db, 'ROLLBACK;');
-                throw error;
-            }
+                return result.lastID;
+            });
+            const savedListing = await loadListing(db, listingId, req.currentUser.email);
+            res.status(201).json({ listing: savedListing });
         } catch (error) {
             removeFiles(files);
             throw error;
@@ -439,16 +435,10 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
                 throw error;
             }
 
-            let effects;
-            await exec(db, 'BEGIN IMMEDIATE;');
-            try {
+            const effects = await transaction(db, async () => {
                 await replaceListingDetails(db, postId, listing, status, imageUrls);
-                effects = await applyAccessChanges(db, postId);
-                await exec(db, 'COMMIT;');
-            } catch (error) {
-                await exec(db, 'ROLLBACK;');
-                throw error;
-            }
+                return applyAccessChanges(db, postId);
+            });
 
             const removedImages = currentListing.images.filter((imageUrl) => !existingImages.includes(imageUrl));
             removeFiles(
@@ -481,21 +471,15 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
             }
         }
 
-        let effects;
-        await exec(db, 'BEGIN IMMEDIATE;');
-        try {
+        const effects = await transaction(db, async () => {
             await run(
                 db,
                 `UPDATE Post SET listing_status = ?, updated_at = CURRENT_TIMESTAMP
                  WHERE post_id = ? AND owner_id = ?`,
                 [status, postId, req.currentUser.email],
             );
-            effects = await applyAccessChanges(db, postId);
-            await exec(db, 'COMMIT;');
-        } catch (error) {
-            await exec(db, 'ROLLBACK;');
-            throw error;
-        }
+            return applyAccessChanges(db, postId);
+        });
         res.json({ listing: await loadListing(db, postId, req.currentUser.email), ...effects });
     }));
 
@@ -507,13 +491,17 @@ module.exports = (db, { requireUser }, { imageUpload, uploadLimiter = noLimit, u
             return;
         }
 
-        const transaction = await get(
+        // Deleting would erase the other person's order or rental too.
+        const history = await get(
             db,
-            `SELECT transaction_id FROM Transaction_Listing WHERE post_id = ? LIMIT 1`,
-            [postId],
+            `SELECT 1 FROM Transaction_Listing WHERE post_id = ?
+             UNION ALL
+             SELECT 1 FROM Rental_Request WHERE post_id = ?
+             LIMIT 1`,
+            [postId, postId],
         );
-        if (transaction) {
-            res.status(409).json({ error: 'Archive listings that are part of an order' });
+        if (history) {
+            res.status(409).json({ error: 'Archive listings that have been ordered or requested' });
             return;
         }
 

@@ -40,9 +40,10 @@ Users can create profiles, browse and list clothing, save favorites, manage a sh
 - Clothing listings and product discovery
 - Trending and categorized marketplace listings
 - Favorites and wishlist management
-- Buyer-owned shopping carts with purchase and rental intent
+- Buyer-owned shopping carts
 - Atomic checkout with availability validation and order price snapshots
-- Date-based rental requests with seller approval, conflict prevention, cancellation, and completion
+- Rental booking calendar with buffer days and owner-blocked dates, full price breakdowns, and requests that expire after 24 hours
+- Rental assistant that searches, checks dates and prices, and suggests an item for the shopper to approve
 - Buyer order history
 - Seller transaction history
 - Profile management
@@ -67,6 +68,12 @@ Closet Circle is designed, built, and maintained by [Sanjana Nagwekar](https://g
 - **Transaction integrity:** atomic checkout that revalidates price and availability, order price snapshots, and date-based rentals with seller approval and conflict prevention.
 - **Production deployment:** a Vercel-hosted Next.js frontend, a containerized Express API on Railway, and persistent SQLite and upload storage with versioned migrations.
 - **Automated verification:** backend test coverage for authentication, authorization, listings, carts, checkout, and rentals, plus continuous integration on every push and pull request.
+
+## Rental Assistant
+
+Shoppers can describe what they need, such as "a dress for a wedding on January 17, size small, under $60 total." The assistant uses the Claude API and five read-only tools to search listings, check dates, and compare total costs, then suggests one item. It cannot change anything itself: the shopper approves each suggestion, which goes through the same cart and rental routes as the rest of the site.
+
+[How it works, how it is evaluated, and its limitations](documentation/assistant.md)
 
 ## Database Design
 
@@ -186,6 +193,8 @@ APP_TIMEZONE=America/Los_Angeles \
 npm start
 ```
 
+The rental assistant needs an `ANTHROPIC_API_KEY` in `server/.env`. Everything else works without one.
+
 `APP_TIMEZONE` decides what "today" means for rental dates. Rate limits, `TRUST_PROXY_HOPS`, and the Litestream backup variables are described in `server/.env.example`.
 
 For a deployed API, place `DATABASE_PATH` and `UPLOADS_PATH` on persistent storage and run a single API instance. The database uses WAL mode and a write timeout so reads can continue during normal writes. Multiple allowed origins can be supplied as a comma-separated `CLIENT_ORIGINS` value.
@@ -249,7 +258,7 @@ From the `server` directory:
 npm test
 ```
 
-The tests verify server startup and health, public marketplace visibility, authentication and ownership boundaries, listing drafts and publishing, image validation, listing updates, cart isolation, checkout behavior, rental approvals and date conflicts, archiving, deletion, and removal of legacy mutation endpoints.
+The tests verify server startup and health, public marketplace visibility, authentication and ownership boundaries, listing drafts and publishing, image validation, listing updates, cart isolation, checkout behavior, rental approvals and date conflicts, the rental assistant, archiving, deletion, and removal of legacy mutation endpoints.
 
 ### Frontend production build
 
@@ -268,6 +277,7 @@ Current product and engineering documentation is available in the [`documentatio
 - [Product case study](documentation/product_case_study.md)
 - [Current architecture](documentation/architecture.md)
 - [Current features and workflows](documentation/features.md)
+- [Rental assistant](documentation/assistant.md)
 - [Usability study guide](documentation/usability-study-guide.md)
 - [Early design documents](documentation/archive/): initial block architecture, layer diagram, class diagram, use-case sequence diagrams, and feature notes
 

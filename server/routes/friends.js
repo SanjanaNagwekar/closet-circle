@@ -1,5 +1,5 @@
 const express = require('express');
-const { all, exec, get, run } = require('../database');
+const { all, get, run, transaction } = require('../database');
 const {
     declineUnreachableRentalRequests,
     removeUnreachableCartItems,
@@ -39,18 +39,6 @@ function httpError(statusCode, message) {
     const error = new Error(message);
     error.statusCode = statusCode;
     return error;
-}
-
-async function inTransaction(db, work) {
-    await exec(db, 'BEGIN IMMEDIATE;');
-    try {
-        const result = await work();
-        await exec(db, 'COMMIT;');
-        return result;
-    } catch (error) {
-        await exec(db, 'ROLLBACK;');
-        throw error;
-    }
 }
 
 // The open (pending or accepted) request between two people, if any.
@@ -158,7 +146,7 @@ module.exports = (db, { requireUser }) => {
         if (!other) throw httpError(404, 'User not found');
         if (other.email === email) throw httpError(400, 'You cannot add yourself as a friend');
 
-        const outcome = await inTransaction(db, async () => {
+        const outcome = await transaction(db, async () => {
             const existing = await openRequestBetween(db, email, other.email);
             if (existing?.status === 'accepted') throw httpError(409, 'You are already friends');
             if (existing && existing.sender_email === email) {
@@ -189,7 +177,7 @@ module.exports = (db, { requireUser }) => {
             const email = req.currentUser.email;
             const transition = TRANSITIONS[req.body.action];
 
-            const status = await inTransaction(db, async () => {
+            const status = await transaction(db, async () => {
                 const request = await get(
                     db,
                     `SELECT * FROM Friend_Request WHERE request_id = ?`,
@@ -220,7 +208,7 @@ module.exports = (db, { requireUser }) => {
         const other = await findUserByPublicId(db, req.params.publicId);
         if (!other) throw httpError(404, 'User not found');
 
-        await inTransaction(db, async () => {
+        await transaction(db, async () => {
             const request = await openRequestBetween(db, email, other.email);
             if (request?.status !== 'accepted') throw httpError(404, 'You are not friends with this person');
             await setStatus(db, request.request_id, 'accepted', 'removed');

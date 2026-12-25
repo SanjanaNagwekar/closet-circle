@@ -16,9 +16,19 @@ interface DateRangeCalendarProps {
   minDate: string;
   // Minimum inclusive length of a range, in days.
   minDays?: number;
-  // Extra unavailable dates, for example existing bookings (Phase 2).
+  // Maximum inclusive length of a range, in days.
+  maxDays?: number;
+  // Extra unavailable dates, for example existing bookings.
   isDateDisabled?: (date: string) => boolean;
+  // Colors a day and describes it to screen readers, for example "booked".
+  dayMark?: (date: string) => { className: string; label: string } | undefined;
+  // What the two ends of the range are called.
+  startLabel?: string;
+  endLabel?: string;
 }
+
+// How far ahead to look for the end of an open range.
+const MAX_OPEN_RANGE_DAYS = 366;
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -45,14 +55,20 @@ function label(date: string, options: Intl.DateTimeFormatOptions) {
 }
 
 // A one-month calendar for picking a date range: the first click sets the
-// start, the second sets the end. Days before the minimum length are not
-// selectable as an end date, and arrow keys move between days.
+// start, the second sets the end. A range is never shorter than `minDays`,
+// longer than `maxDays`, or across an unavailable day. Days that cannot
+// begin or end a range are greyed out; while choosing the end, a later day
+// out of reach begins a new range instead. Arrow keys move between days.
 export default function DateRangeCalendar({
   value,
   onChange,
   minDate,
   minDays = 1,
+  maxDays,
   isDateDisabled,
+  dayMark,
+  startLabel = 'pickup date',
+  endLabel = 'return date',
 }: DateRangeCalendarProps) {
   const [month, setMonth] = useState(monthKey(value.start ?? minDate));
   const [hovered, setHovered] = useState<string | null>(null);
@@ -70,30 +86,42 @@ export default function DateRangeCalendar({
   }, [focusDate, month]);
 
   const unavailable = (date: string) => date < minDate || Boolean(isDateDisabled?.(date));
+  // A range can begin on `date` if the shortest one fits before the next
+  // unavailable day.
+  const canStart = (date: string) => {
+    for (let offset = 0; offset < minDays; offset += 1) {
+      if (unavailable(addDays(date, offset))) return false;
+    }
+    return true;
+  };
+
+  // The last day the range being chosen could end on.
+  let latestEnd: string | null = null;
+  if (choosingEnd) {
+    const start = value.start!;
+    const limit = addDays(start, (maxDays ?? MAX_OPEN_RANGE_DAYS) - 1);
+    latestEnd = start;
+    for (let day = addDays(start, 1); day <= limit && !unavailable(day); day = addDays(day, 1)) latestEnd = day;
+  }
+  const canEnd = (date: string) => (
+    choosingEnd && date >= earliestEnd! && date <= latestEnd!
+  );
   const tooShortAsEnd = (date: string) => (
-    choosingEnd && earliestEnd !== null && date >= value.start! && date < earliestEnd
+    choosingEnd && date > value.start! && date < earliestEnd!
+  );
+  const selectable = (date: string) => (
+    canEnd(date) || (choosingEnd && date === value.start) || (!tooShortAsEnd(date) && canStart(date))
   );
 
   // The end of the highlighted range: the chosen end, or the hovered day while
   // choosing an end.
-  const previewEnd = value.end
-    ?? (choosingEnd && hovered && earliestEnd && hovered >= earliestEnd ? hovered : undefined);
+  const previewEnd = value.end ?? (hovered && canEnd(hovered) && hovered !== value.start ? hovered : undefined);
 
   const select = (date: string) => {
-    if (unavailable(date)) return;
-    if (!value.start || value.end || date < value.start) {
-      onChange({ start: date, end: undefined });
-      return;
-    }
-    if (tooShortAsEnd(date)) return;
-    // Don't let a range span an unavailable day.
-    for (let day = value.start; day <= date; day = addDays(day, 1)) {
-      if (unavailable(day)) {
-        onChange({ start: date, end: undefined });
-        return;
-      }
-    }
-    onChange({ start: value.start, end: date });
+    if (!selectable(date)) return;
+    if (canEnd(date)) onChange({ start: value.start, end: date });
+    else if (choosingEnd && date === value.start) onChange({});
+    else onChange({ start: date, end: undefined });
   };
 
   const moveFocus = (date: string) => {
@@ -112,7 +140,18 @@ export default function DateRangeCalendar({
   };
 
   const canGoBack = month > monthKey(minDate);
-  const rovingDate = monthKey(focusDate) === month ? focusDate : days.find((day) => !unavailable(day)) ?? days[0];
+  const rovingDate = monthKey(focusDate) === month ? focusDate : days.find(selectable) ?? days[0];
+
+  const shortDate = (date: string) => label(date, { month: 'short', day: 'numeric' });
+  let hint = `Select your ${startLabel}.`;
+  if (value.start && value.end) {
+    const count = rentalDayCount(value.start, value.end);
+    hint = `${count} ${count === 1 ? 'day' : 'days'} selected.`;
+  } else if (choosingEnd) {
+    hint = maxDays !== undefined
+      ? `Select your ${endLabel}, ${shortDate(earliestEnd!)}${latestEnd! > earliestEnd! ? ` to ${shortDate(latestEnd!)}` : ''}.`
+      : `Select your ${endLabel}.`;
+  }
 
   return (
     <div className="ui-calendar">
@@ -152,7 +191,8 @@ export default function DateRangeCalendar({
       >
         {Array.from({ length: leadingBlanks }, (_, index) => <span key={`blank-${index}`} />)}
         {days.map((date) => {
-          const disabled = unavailable(date) || (tooShortAsEnd(date) && date !== value.start);
+          const disabled = !selectable(date);
+          const mark = dayMark?.(date);
           const isStart = date === value.start;
           const isEnd = date === value.end;
           const inRange = Boolean(value.start && previewEnd && date > value.start && date < previewEnd);
@@ -165,13 +205,15 @@ export default function DateRangeCalendar({
             inRange ? 'is-in-range' : '',
             isStart && previewEnd ? 'has-range' : '',
             date === minDate ? 'is-today' : '',
+            choosingEnd && !disabled && date > latestEnd! ? 'is-out-of-reach' : '',
+            mark?.className ?? '',
           ].filter(Boolean).join(' ');
           return (
             <button
               aria-disabled={disabled || undefined}
               aria-label={`${label(date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}${
                 isStart ? ', start date' : isEnd ? ', end date' : ''
-              }${unavailable(date) ? ', unavailable' : ''}`}
+              }${mark ? `, ${mark.label}` : disabled ? ', unavailable' : ''}`}
               aria-pressed={isStart || isEnd}
               className={classes}
               data-date={date}
@@ -189,13 +231,12 @@ export default function DateRangeCalendar({
         })}
       </div>
 
-      <p className="ui-calendar__hint" aria-live="polite">
-        {!value.start
-          ? 'Select your pickup date.'
-          : !value.end
-            ? `Select your return date${minDays > 1 ? ` (at least ${minDays} days in total)` : ''}.`
-            : `${rentalDayCount(value.start, value.end)} days selected. Click a date to start over.`}
-      </p>
+      <div className="ui-calendar__footer">
+        <p className="ui-calendar__hint" aria-live="polite">{hint}</p>
+        {value.start ? (
+          <button className="ui-calendar__clear" onClick={() => onChange({})} type="button">Clear dates</button>
+        ) : null}
+      </div>
     </div>
   );
 }

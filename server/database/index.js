@@ -25,6 +25,16 @@ function openDatabase(databasePath = resolveDatabasePath()) {
     return new sqlite3.Database(databasePath);
 }
 
+// A second connection that SQLite will not let write, for the rental
+// assistant's tools. The main connection sets the database up.
+function openReadOnlyDatabase(databasePath = resolveDatabasePath()) {
+    const db = openDatabase(databasePath);
+    // Queries made after `serialize` wait for these settings to apply.
+    db.serialize();
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;');
+    return db;
+}
+
 function exec(db, sql) {
     return new Promise((resolve, reject) => {
         db.exec(sql, (error) => error ? reject(error) : resolve());
@@ -53,6 +63,29 @@ function run(db, sql, parameters = []) {
             resolve({ changes: this.changes, lastID: this.lastID });
         });
     });
+}
+
+const transactionQueues = new WeakMap();
+
+// Runs `work` inside one BEGIN IMMEDIATE transaction: committed when it
+// resolves, rolled back when it throws. Every request shares one database
+// connection, and SQLite cannot nest transactions, so transactions wait for
+// each other here. Do not call `transaction` from inside `work`.
+function transaction(db, work) {
+    const previous = transactionQueues.get(db) ?? Promise.resolve();
+    const current = previous.then(async () => {
+        await exec(db, 'BEGIN IMMEDIATE;');
+        try {
+            const result = await work();
+            await exec(db, 'COMMIT;');
+            return result;
+        } catch (error) {
+            await exec(db, 'ROLLBACK;');
+            throw error;
+        }
+    });
+    transactionQueues.set(db, current.catch(() => {}));
+    return current;
 }
 
 function closeDatabase(db) {
@@ -163,16 +196,15 @@ async function normalizePendingCarts(db) {
                 WHERE status = 'pending';
 
             -- Legacy seed rows can leave cart items the API would never
-            -- accept: rental requests without dates, or a seller's own
-            -- listing. Checkout rejects either one, which blocks the whole
-            -- cart, so remove them.
+            -- accept: rentals (which are requested from the item page), or
+            -- a seller's own listing. Checkout rejects either one, which
+            -- blocks the whole cart, so remove them.
             DELETE FROM Transaction_Listing
             WHERE transaction_id IN (
                       SELECT transaction_id FROM Transactions WHERE status = 'pending'
                   )
               AND (
-                  (intent = 'rental'
-                   AND (rental_start_date IS NULL OR rental_end_date IS NULL))
+                  intent = 'rental'
                   OR EXISTS (
                       SELECT 1
                       FROM Transactions CartOwner
@@ -213,9 +245,11 @@ module.exports = {
     closeDatabase,
     initializeDatabase,
     openDatabase,
+    openReadOnlyDatabase,
     exec,
     get,
     resolveDatabasePath,
     run,
     seedDatabase,
+    transaction,
 };

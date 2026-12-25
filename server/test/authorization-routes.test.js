@@ -250,7 +250,6 @@ test('cart mutations resolve the transaction from the authenticated user', async
     const aliceCart = await aliceCartResponse.json();
     assert.equal(aliceCart.cart.length, 1);
     assert.equal(aliceCart.cart[0].post_id, availablePostId);
-    assert.equal(aliceCart.cart[0].intent, 'purchase');
     assert.equal(typeof aliceCart.cart[0].price, 'number');
 
     const bobTransaction = await get(
@@ -388,45 +387,13 @@ test('checkout completes only the current user cart and opens a fresh cart', asy
     assert.equal(unavailableResponse.status, 404);
 });
 
-test('rental intent is preserved without archiving the listing', async () => {
-    const addResponse = await request('/api/profile/cart/items', 'alice@example.com', {
+test('rentals cannot be added to the cart', async () => {
+    const response = await request('/api/profile/cart/items', 'alice@example.com', {
         method: 'POST',
-        body: JSON.stringify({
-            postId: rentalPostId,
-            intent: 'rental',
-            startDate: '2099-06-01',
-            endDate: '2099-06-03',
-        }),
+        body: JSON.stringify({ postId: rentalPostId, intent: 'rental' }),
     });
-    assert.equal(addResponse.status, 201);
-
-    const cartResponse = await request('/api/profile/cart', 'alice@example.com');
-    const cart = await cartResponse.json();
-    assert.equal(cart.cart[0].intent, 'rental');
-    assert.equal(cart.cart[0].rental_start_date, '2099-06-01');
-    assert.equal(cart.cart[0].rental_end_date, '2099-06-03');
-
-    const checkoutResponse = await request('/api/profile/cart/checkout', 'alice@example.com', {
-        method: 'POST',
-    });
-    assert.equal(checkoutResponse.status, 200);
-    assert.equal((await checkoutResponse.json()).message, 'Rental request submitted');
-
-    const listing = await get(
-        `SELECT listing_status FROM Post WHERE post_id = ?`,
-        [rentalPostId],
-    );
-    assert.equal(listing.listing_status, 'published');
-
-    const rentalRequest = await get(
-        `SELECT status, start_date, end_date
-         FROM Rental_Request
-         WHERE renter_email = ? AND post_id = ?`,
-        ['alice@example.com', rentalPostId],
-    );
-    assert.equal(rentalRequest.status, 'pending');
-    assert.equal(rentalRequest.start_date, '2099-06-01');
-    assert.equal(rentalRequest.end_date, '2099-06-03');
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /item page/i);
 });
 
 test('the authorization fixture created separate pending transactions', () => {
@@ -434,15 +401,13 @@ test('the authorization fixture created separate pending transactions', () => {
 });
 
 test('startup removes invalid legacy cart items but keeps valid ones', async () => {
-    const seededUndated = await get(
+    const seededRentals = await get(
         `SELECT COUNT(*) AS count
          FROM Transaction_Listing TL
          JOIN Transactions T USING (transaction_id)
-         WHERE T.status = 'pending'
-           AND TL.intent = 'rental'
-           AND (TL.rental_start_date IS NULL OR TL.rental_end_date IS NULL)`,
+         WHERE T.status = 'pending' AND TL.intent = 'rental'`,
     );
-    assert.equal(seededUndated.count, 0, 'seeded carts should not contain undated rentals');
+    assert.equal(seededRentals.count, 0, 'seeded carts should not contain rentals');
     const seededOwnItems = await get(
         `SELECT COUNT(*) AS count
          FROM Transaction_Listing TL
@@ -495,8 +460,5 @@ test('startup removes invalid legacy cart items but keeps valid ones', async () 
             (error, rows) => (error ? reject(error) : resolve(rows)),
         );
     });
-    assert.deepEqual(
-        remaining.map((row) => row.post_id).sort((a, b) => a - b),
-        [purchasePost.post_id, datedPost.post_id].sort((a, b) => a - b),
-    );
+    assert.deepEqual(remaining, [{ post_id: purchasePost.post_id, intent: 'purchase' }]);
 });

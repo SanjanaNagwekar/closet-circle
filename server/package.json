@@ -11,6 +11,7 @@
     "db:backup": "node --env-file-if-exists=.env scripts/backup-database.js",
     "db:restore": "node --env-file-if-exists=.env scripts/restore-database.js",
     "test": "node --test test/*.test.js",
+    "eval": "node --env-file-if-exists=.env evals/assistant/run.js",
     "start": "node --env-file-if-exists=.env index.js",
     "dev": "node --watch --env-file-if-exists=.env index.js"
   },
@@ -22,6 +23,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "cors": "^2.8.5",
     "express": "^4.22.3",
     "express-oauth2-jwt-bearer": "^1.11.0",

@@ -13,6 +13,12 @@ const { toLister } = require('./public-data');
 // query here goes through the access policy, and every response includes
 // only the options the viewer is allowed to see.
 
+const SIZES = [
+    'XX-Small', 'X-Small', 'Small', 'Medium', 'Large', 'X-Large',
+    'XX-Large', '3X-Large', '4X-Large',
+];
+const CONDITIONS = ['new', 'excellent', 'good', 'worn'];
+
 const SORTS = Object.freeze({
     newest: 'VisibleListing.date_posted DESC, VisibleListing.post_id DESC',
     popular: 'like_count DESC, VisibleListing.post_id DESC',
@@ -193,7 +199,7 @@ function categoryFilter(categoryIds, parameters) {
 //
 // filters: { q, option: 'rent'|'sale', audience: number[], types: number[],
 //            colors: number[], sizes: string[], conditions: string[],
-//            minPrice, maxPrice, ownerEmail, favoritesOf }
+//            minPrice, maxPrice, ownerEmail, favoritesOf, postIds: number[] }
 async function searchListings(db, viewerEmail, {
     filters = {},
     sort = 'newest',
@@ -241,6 +247,7 @@ async function searchListings(db, viewerEmail, {
         });
         conditions.push(`(${clauses.join(' OR ')})`);
     }
+    if (filters.postIds) conditions.push(inList('VisibleListing.post_id', filters.postIds, filterParameters));
     if (filters.ownerEmail) {
         conditions.push('VisibleListing.owner_id = ?');
         filterParameters.push(filters.ownerEmail);
@@ -297,6 +304,8 @@ async function countListingsFor(db, viewerEmail, ownerEmail) {
 }
 
 module.exports = {
+    CONDITIONS,
+    SIZES,
     SORTS,
     attachImagesAndCategories,
     countListingsFor,

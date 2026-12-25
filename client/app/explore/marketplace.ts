@@ -13,8 +13,6 @@ export interface Product {
   rentPrice: number | null;
   salePrice: number | null;
   rentVisibility: Visibility | null;
-  minRentalDays?: number;
-  maxRentalDays?: number;
   saleVisibility: Visibility | null;
   type: string[];
   audience: string[];
@@ -75,8 +73,6 @@ export function toProduct(card: ListingCard): Product {
     rentPrice: card.rent?.price_per_day ?? null,
     salePrice: card.sale?.price ?? null,
     rentVisibility: card.rent?.visibility ?? null,
-    minRentalDays: card.rent?.min_rental_days,
-    maxRentalDays: card.rent?.max_rental_days,
     saleVisibility: card.sale?.visibility ?? null,
     type: getUIType(card.categories),
     audience: getUIAudience(card.categories),

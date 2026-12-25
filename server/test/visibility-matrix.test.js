@@ -191,22 +191,19 @@ test('favorites: hidden listings cannot be saved and never appear in the list', 
     );
 });
 
-test('cart: only allowed rent and buy options can be added', async () => {
+test('cart: only listings the shopper may buy can be added', async () => {
     for (const [viewerType, email] of Object.entries(VIEWERS)) {
         for (const listing of listings) {
             const options = expected(listing, viewerType);
-            for (const intent of ['purchase', 'rental']) {
-                const response = await app.request('/api/profile/cart/items', email, {
-                    method: 'POST',
-                    body: JSON.stringify({ postId: listing.postId, intent, startDate: START, endDate: END }),
-                });
-                const allowed = intent === 'purchase' ? options.sale : options.rent;
-                const label = `${viewerType} ${intent} rent:${listing.rent} sale:${listing.sale}`;
-                if (!email) assert.equal(response.status, 401, label);
-                else if (viewerType === 'owner') assert.equal(response.status, 400, label);
-                else if (!options.visible) assert.equal(response.status, 404, label);
-                else assert.equal(response.status, allowed ? 201 : 409, label);
-            }
+            const response = await app.request('/api/profile/cart/items', email, {
+                method: 'POST',
+                body: JSON.stringify({ postId: listing.postId }),
+            });
+            const label = `${viewerType} buying rent:${listing.rent} sale:${listing.sale}`;
+            if (!email) assert.equal(response.status, 401, label);
+            else if (viewerType === 'owner') assert.equal(response.status, 400, label);
+            else if (!options.visible) assert.equal(response.status, 404, label);
+            else assert.equal(response.status, options.sale ? 201 : 409, label);
         }
         if (!email || viewerType === 'owner') continue;
         const { cart } = await (await app.request('/api/profile/cart', email)).json();
@@ -216,19 +213,34 @@ test('cart: only allowed rent and buy options can be added', async () => {
     }
 });
 
-test('rental requests are created only for listings the renter may rent', async () => {
+test('availability is shown only to people who can see the rental', async () => {
     for (const [viewerType, email] of Object.entries(VIEWERS)) {
-        if (!email || viewerType === 'owner') continue;
-        const rentable = listings.filter((listing) => expected(listing, viewerType).rent);
         for (const listing of listings) {
-            await app.request('/api/profile/cart/items', email, {
-                method: 'POST',
-                body: JSON.stringify({ postId: listing.postId, intent: 'rental', startDate: START, endDate: END }),
-            });
+            const response = await app.request(`/api/listings/${listing.postId}/availability`, email);
+            const label = `${viewerType} availability rent:${listing.rent} sale:${listing.sale}`;
+            assert.equal(response.status, expected(listing, viewerType).rent ? 200 : 404, label);
         }
-        const checkout = await app.request('/api/profile/cart/checkout', email, { method: 'POST' });
-        assert.equal(checkout.status, 200, viewerType);
+    }
+});
+
+test('rental requests are accepted only for listings the renter may rent', async () => {
+    for (const [viewerType, email] of Object.entries(VIEWERS)) {
+        for (const listing of listings) {
+            const options = expected(listing, viewerType);
+            const response = await app.request(`/api/listings/${listing.postId}/rental-requests`, email, {
+                method: 'POST',
+                // Three days at the fixture's $8 a day.
+                body: JSON.stringify({ startDate: START, endDate: END, total: 24 }),
+            });
+            const label = `${viewerType} renting rent:${listing.rent} sale:${listing.sale}`;
+            if (!email) assert.equal(response.status, 401, label);
+            else if (viewerType === 'owner') assert.equal(response.status, 400, label);
+            else if (!options.visible) assert.equal(response.status, 404, label);
+            else assert.equal(response.status, options.rent ? 201 : 409, label);
+        }
+        if (!email) continue;
         const requests = await all(db, `SELECT post_id FROM Rental_Request WHERE renter_email = ?`, [email]);
+        const rentable = viewerType === 'owner' ? [] : listings.filter((listing) => expected(listing, viewerType).rent);
         assert.deepEqual(
             requests.map((row) => row.post_id).sort(),
             rentable.map((listing) => listing.postId).sort(),

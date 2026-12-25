@@ -14,6 +14,7 @@ import {
   priceSummary,
   visibilitySummary,
 } from '@/lib/listings';
+import BookingBox from '../../components/booking/BookingBox';
 import SiteFooter from '../../components/SiteFooter';
 import SiteHeader from '../../components/SiteHeader';
 import Avatar from '../../components/ui/Avatar';
@@ -22,7 +23,6 @@ import Icon from '../../components/ui/Icon';
 import { Skeleton } from '../../components/ui/Skeleton';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { useToast } from '../../components/ui/Toast';
-import RentalDateModal from '../../explore/RentalDateModal';
 import { getUIAudience, getUIColors, getUICondition, getUIType } from '../../explore/marketplace';
 
 function memberSince(joinDate?: string | null) {
@@ -47,7 +47,6 @@ export default function ItemPage({ id }: { id: string }) {
   const [loadError, setLoadError] = useState('');
   const [imageIndex, setImageIndex] = useState(0);
   const [isAdding, setIsAdding] = useState(false);
-  const [rentalOpen, setRentalOpen] = useState(false);
   const [favorite, setFavorite] = useState(false);
 
   useEffect(() => {
@@ -79,26 +78,24 @@ export default function ItemPage({ id }: { id: string }) {
 
   const signInHref = `/api/auth/login?returnTo=${encodeURIComponent(`/items/${id}`)}`;
 
-  const addToCart = async (intent: 'purchase' | 'rental', startDate?: string, endDate?: string) => {
+  const addToCart = async () => {
     if (!user) {
       router.push(signInHref);
-      return false;
+      return;
     }
     setIsAdding(true);
     try {
       const response = await fetch(apiUrl('/api/profile/cart/items'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ postId: Number(id), intent, startDate, endDate }),
+        body: JSON.stringify({ postId: Number(id) }),
       });
       const data = await response.json();
       showToast(response.ok ? data.message : data.error || 'Could not add this item', {
         tone: response.ok ? 'success' : 'error',
       });
-      return response.ok;
     } catch {
       showToast('Could not reach the server. Please try again.', { tone: 'error' });
-      return false;
     } finally {
       setIsAdding(false);
     }
@@ -189,9 +186,10 @@ export default function ItemPage({ id }: { id: string }) {
   const since = memberSince(listing.lister.join_date);
   const rent = listing.rent;
   const sale = listing.sale;
+  const canBook = Boolean(rent && !isOwner && (listing.viewer.can_rent || !user));
 
   return (
-    <div className="app-page">
+    <div className={`app-page${canBook ? ' has-booking-bar' : ''}`}>
       <SiteHeader />
       <main className="app-page__inner">
         <nav aria-label="Breadcrumb" className="item-page__crumbs">
@@ -298,19 +296,18 @@ export default function ItemPage({ id }: { id: string }) {
                   <div><dt>Cleaning fee</dt><dd>{rent.cleaning_fee ? formatMoney(rent.cleaning_fee) : 'None'}</dd></div>
                   <div><dt>Handoff</dt><dd>Local pickup and drop-off</dd></div>
                 </dl>
-                {/* Booking box: Phase 2 replaces this with the availability calendar. */}
-                <div className="item-option__booking">
-                  {isOwner ? null : listing.viewer.can_rent ? (
-                    <button className="ui-button ui-button--primary" disabled={isAdding} onClick={() => setRentalOpen(true)} type="button">
-                      <Icon name="calendar" size={17} /> Choose rental dates
-                    </button>
-                  ) : !user ? (
-                    <a className="ui-button ui-button--primary" href={signInHref}>Sign in to rent</a>
-                  ) : null}
-                  {rent.buffer_days ? (
-                    <p className="item-option__hint">The owner keeps {rent.buffer_days} {rent.buffer_days === 1 ? 'day' : 'days'} free after each rental for cleaning.</p>
-                  ) : null}
-                </div>
+                {isOwner ? (
+                  <Link className="ui-button ui-button--ghost" href={`/profile/calendar/${listing.post_id}`}>
+                    <Icon name="calendar" size={17} /> Manage rental calendar
+                  </Link>
+                ) : canBook ? (
+                  <BookingBox
+                    postId={listing.post_id}
+                    pricePerDay={rent.price_per_day}
+                    signInHref={user ? undefined : signInHref}
+                    title={listing.title}
+                  />
+                ) : null}
               </section>
             ) : null}
 
@@ -327,7 +324,7 @@ export default function ItemPage({ id }: { id: string }) {
                   {[sale.local_pickup && 'Local pickup', sale.ships && 'Shipping'].filter(Boolean).join(' or ') || 'Arrange with the seller'}
                 </p>
                 {isOwner ? null : listing.viewer.can_buy ? (
-                  <button className="ui-button ui-button--primary" disabled={isAdding} onClick={() => addToCart('purchase')} type="button">
+                  <button className="ui-button ui-button--primary" disabled={isAdding} onClick={addToCart} type="button">
                     <Icon name="bag" size={17} /> Add to cart
                   </button>
                 ) : !user ? (
@@ -378,19 +375,6 @@ export default function ItemPage({ id }: { id: string }) {
         </div>
       </main>
       <SiteFooter />
-
-      {rent && listing.viewer.can_rent ? (
-        <RentalDateModal
-          isSaving={isAdding}
-          maxDays={rent.max_rental_days}
-          minDays={rent.min_rental_days}
-          onClose={() => setRentalOpen(false)}
-          onConfirm={(startDate, endDate) => addToCart('rental', startDate, endDate)}
-          open={rentalOpen}
-          rate={rent.price_per_day}
-          title={listing.title}
-        />
-      ) : null}
     </div>
   );
 }
